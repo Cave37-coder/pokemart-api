@@ -1845,6 +1845,42 @@ def pokedex_toggle(request):
     return Response({'owned': True, 'pokedex_number': pokedex_number})
 
 
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def pokedex_quantity(request):
+    """Set how many of one print the customer owns for ONE species.
+    Body: {"product_id", "pokedex_number"?, "quantity"}. quantity <= 0 removes it; 1+ creates the entry if needed
+    and sets the count (capped at 999). Returns {"owned": bool, "quantity": int}. (2026-11-29)"""
+    product_id = request.data.get('product_id')
+    if not product_id:
+        return Response({'error': 'product_id is required'}, status=400)
+    try:
+        product = PokemonProduct.objects.get(pk=product_id)
+    except PokemonProduct.DoesNotExist:
+        return Response({'error': 'Product not found'}, status=404)
+    try:
+        qty = int(request.data.get('quantity'))
+    except (TypeError, ValueError):
+        return Response({'error': 'quantity must be a whole number'}, status=400)
+    pokedex_number = request.data.get('pokedex_number')
+    pokedex_number = product.pokedex_number if pokedex_number is None else int(pokedex_number)
+
+    existing = PokedexCollectionEntry.objects.filter(
+        user=request.user, product=product, caught_for_pokedex_number=pokedex_number).first()
+    if qty <= 0:
+        if existing:
+            existing.delete()
+        return Response({'owned': False, 'quantity': 0})
+    qty = min(qty, 999)
+    if existing:
+        existing.quantity = qty
+        existing.save(update_fields=['quantity'])
+    else:
+        PokedexCollectionEntry.objects.create(user=request.user, product=product,
+                                              caught_for_pokedex_number=pokedex_number, quantity=qty)
+    return Response({'owned': True, 'quantity': qty})
+
+
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def pokedex_my_collection(request):
@@ -1867,6 +1903,7 @@ def pokedex_my_collection(request):
     )
     product_ids = []
     owned_pairs = []  # [product_id, pokedex_number] -- the exact species this specific catch counts for
+    owned_quantities = {}  # "product_id:pokedex_number" -> how many of that print (2026-11-29)
     species = set()
     collection_value = Decimal('0')
     # Michael, 2026-08-02: "add the actual image in colour of card owned...
@@ -1885,7 +1922,7 @@ def pokedex_my_collection(request):
     for e in entries:
         product_ids.append(e.product_id)
         price = e.product.price or Decimal('0')
-        collection_value += price
+        collection_value += price * (e.quantity or 1)
         # Legacy rows written before caught_for_pokedex_number existed were
         # backfilled to the product's primary pokedex_number in that field's
         # migration, but fall back defensively here too in case any slip
@@ -1893,6 +1930,7 @@ def pokedex_my_collection(request):
         pn = e.caught_for_pokedex_number or e.product.pokedex_number
         if pn:
             owned_pairs.append([e.product_id, pn])
+            owned_quantities[f"{e.product_id}:{pn}"] = e.quantity or 1
             species.add(pn)
             if e.product.image_url and (pn not in best_image_by_species or price > best_image_by_species[pn][0]):
                 best_image_by_species[pn] = (price, e.product.image_url)
@@ -1903,6 +1941,7 @@ def pokedex_my_collection(request):
     return Response({
         'product_ids': product_ids,
         'owned_pairs': owned_pairs,
+        'owned_quantities': owned_quantities,
         'caught_pokedex_numbers': sorted(species),
         'species_collected': len(species),
         'caught_card_images': {str(pn): img for pn, (_, img) in best_image_by_species.items()},

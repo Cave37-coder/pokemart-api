@@ -587,6 +587,8 @@ class PokedexCollectionEntry(models.Model):
     # this field existed; those were backfilled to the product's primary
     # pokedex_number in the migration that added this field.
     caught_for_pokedex_number = models.IntegerField(null=True, blank=True)
+    # 2026-11-29, Michael: capture MULTIPLES of the same print (per variant, no gross total). Existing rows = 1.
+    quantity = models.PositiveIntegerField(default=1)
 
     class Meta:
         constraints = [

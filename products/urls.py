@@ -59,6 +59,7 @@ urlpatterns = [
     path("admin/bundle-opportunities/accepted/", views.bundle_opportunities_accepted, name="bundle-opportunities-accepted"),
     path("pokedex/toggle/", views.pokedex_toggle, name="pokedex-toggle"),
     path("pokedex/my-collection/", views.pokedex_my_collection, name="pokedex-my-collection"),
+    path("pokedex/quantity/", views.pokedex_quantity, name="pokedex-quantity"),
     path("manage/", views.manage_set, name="manage-set"),
     path("cards/lookup/", card_lookup, name="card-lookup"),
     path("cards/search/", card_search, name="card-search"),
