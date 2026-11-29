@@ -39,7 +39,10 @@ class Command(BaseCommand):
     def add_arguments(self, parser):
         parser.add_argument("--pokedex", type=int, help="Pokedex number, e.g. 25")
         parser.add_argument("--set", dest="set_code", help="Set code, e.g. SWSH")
-        parser.add_argument("--check-urls", action="store_true", help="HEAD-request each image URL (slower)")
+        parser.add_argument("--all", action="store_true", help="every active card on the site")
+        parser.add_argument("--check-urls", action="store_true", help="HEAD-request each image URL (parallel, resumable)")
+        parser.add_argument("--workers", type=int, default=16, help="parallel URL checks (default 16)")
+        parser.add_argument("--restart", action="store_true", help="discard saved URL-check progress and start again")
         parser.add_argument("--status", action="store_true", help="show progress of the last --check-urls run and exit")
 
     def handle(self, *args, **o):
@@ -49,17 +52,19 @@ class Command(BaseCommand):
             else:
                 self.stdout.write("No progress file yet.")
             return
-        if not o["pokedex"] and not o["set_code"]:
-            self.stdout.write(self.style.ERROR("Give --pokedex N or --set CODE."))
+        if not o["pokedex"] and not o["set_code"] and not o["all"]:
+            self.stdout.write(self.style.ERROR("Give --pokedex N, --set CODE or --all."))
             return
 
         qs = PokemonProduct.objects.select_related("card_set").filter(is_active=True, condition="NM")
         if o["pokedex"]:
             qs = qs.filter(Q(pokedex_number=o["pokedex"]) | Q(pokedex_number_2=o["pokedex"]))
             scope = f"dex{o['pokedex']}"
-        else:
+        elif o["set_code"]:
             qs = qs.filter(card_set__code=o["set_code"])
             scope = f"set_{o['set_code']}"
+        else:
+            scope = "all"
         rows = list(qs.order_by("card_set__release_date", "card_set__code", "card_number", "variant_sort"))
         self.stdout.write(f"{len(rows)} card(s) to check ({scope}).")
 
@@ -86,33 +91,52 @@ class Command(BaseCommand):
                     issues[p.id].append("SHARED")
 
         if o["check_urls"]:
-            todo = [p for p in rows if p.image_url]
-            total = len(todo)
-            t0 = time.time()
-            self.stdout.write(f"Checking {total} image URL(s)...")
-            done_ok = 0
-            for i, p in enumerate(todo, 1):
-                ok = False
+            from concurrent.futures import ThreadPoolExecutor, as_completed
+
+            # Resumable: results of every URL checked so far are saved, so re-running the same command carries on.
+            state = {}
+            if os.path.exists(PROGRESS_JSON) and not o["restart"]:
+                try:
+                    saved = json.load(open(PROGRESS_JSON, encoding="utf-8"))
+                    if saved.get("scope") == scope:
+                        state = {int(k): v for k, v in (saved.get("results") or {}).items()}
+                except Exception:
+                    state = {}
+
+            def check(p):
                 for attempt in range(3):   # flaky network: retry, never stop the run
                     try:
-                        r = requests.head(p.image_url, timeout=15, allow_redirects=True)
-                        ok = r.status_code < 400
-                        break
+                        return p.id, requests.head(p.image_url, timeout=15, allow_redirects=True).status_code < 400
                     except Exception:
                         time.sleep(1 + attempt)
-                if not ok:
+                return p.id, False
+
+            todo = [p for p in rows if p.image_url and p.id not in state]
+            total_all = len([p for p in rows if p.image_url])
+            self.stdout.write(f"Checking {len(todo)} image URL(s) ({total_all - len(todo)} already done from an earlier run)...")
+            t0 = time.time()
+            done = total_all - len(todo)
+            with ThreadPoolExecutor(max_workers=max(1, o["workers"])) as ex:
+                futures = [ex.submit(check, p) for p in todo]
+                for n, fut in enumerate(as_completed(futures), 1):
+                    pid, ok = fut.result()
+                    state[pid] = ok
+                    done += 1
+                    if n % 100 == 0 or n == len(todo):
+                        el = time.time() - t0
+                        eta = el / n * (len(todo) - n)
+                        bad = sum(1 for v in state.values() if not v)
+                        line = f"[{done}/{total_all}] {done * 100 // max(total_all, 1)}%  URL check  elapsed {int(el)}s  ETA {int(eta)}s  dead so far {bad}"
+                        self.stdout.write(line)
+                        with open(PROGRESS_TXT, "w", encoding="utf-8") as f:
+                            f.write(line + "\n")
+                        with open(PROGRESS_JSON, "w", encoding="utf-8") as f:
+                            json.dump({"scope": scope, "results": state}, f)
+            with open(PROGRESS_JSON, "w", encoding="utf-8") as f:
+                json.dump({"scope": scope, "results": state}, f)
+            for p in rows:
+                if p.image_url and state.get(p.id) is False:
                     issues[p.id].append("DEAD_URL")
-                else:
-                    done_ok += 1
-                if i % 20 == 0 or i == total:
-                    el = time.time() - t0
-                    eta = el / i * (total - i)
-                    line = f"[{i}/{total}] {i * 100 // total}%  URL check  elapsed {int(el)}s  ETA {int(eta)}s  ok {done_ok}"
-                    self.stdout.write(line)
-                    with open(PROGRESS_TXT, "w", encoding="utf-8") as f:
-                        f.write(line + "\n")
-                    with open(PROGRESS_JSON, "w", encoding="utf-8") as f:
-                        json.dump({"scope": scope, "checked": i, "total": total}, f)
 
         path = f"audit_images_{scope}.csv"
         counts = defaultdict(int)

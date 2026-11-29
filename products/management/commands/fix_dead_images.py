@@ -45,6 +45,7 @@ class Command(BaseCommand):
         parser.add_argument("--pokedex", type=int)
         parser.add_argument("--set", dest="set_code")
         parser.add_argument("--ids", help="comma-separated PokemonProduct ids")
+        parser.add_argument("--from-csv", help="an audit_images_*.csv: fix every card it flags DEAD_URL or MISSING")
         parser.add_argument("--apply", action="store_true")
         parser.add_argument("--status", action="store_true")
 
@@ -53,7 +54,16 @@ class Command(BaseCommand):
             self.stdout.write(open(PROGRESS_TXT, encoding="utf-8").read() if os.path.exists(PROGRESS_TXT) else "No progress file yet.")
             return
         qs = PokemonProduct.objects.select_related("card_set").filter(is_active=True)
-        if o["ids"]:
+        if o["from_csv"]:
+            import csv
+            ids = []
+            with open(o["from_csv"], encoding="utf-8-sig", newline="") as f:
+                for r in csv.DictReader(f):
+                    if "DEAD_URL" in (r.get("issues") or "") or "MISSING" in (r.get("issues") or ""):
+                        ids.append(int(r["id"]))
+            self.stdout.write(f"{len(ids)} card(s) flagged DEAD_URL/MISSING in {o['from_csv']}.")
+            qs = qs.filter(pk__in=ids)
+        elif o["ids"]:
             qs = qs.filter(pk__in=[int(x) for x in o["ids"].split(",") if x.strip()])
         elif o["pokedex"]:
             qs = qs.filter(condition="NM").filter(Q(pokedex_number=o["pokedex"]) | Q(pokedex_number_2=o["pokedex"]))
