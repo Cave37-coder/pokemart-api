@@ -998,7 +998,7 @@ def stock_dividers(request):
 
     def render_number_tab(start, end):
         label = f'{start}-{end}' if start != end else f'{start}'
-        return f'<div class="tab"><div class="range">{label}</div>{symbol_html}</div>'
+        return f'<div class="tab"><div class="numrow"><span class="range">{label}</span>{symbol_html}</div></div>'
 
     tabs_html = ''.join(render_number_tab(s, e) for s, e in number_tabs)
     tabs_html += '<div class="tab trainer"><div class="label">Trainers</div></div>'
@@ -1035,8 +1035,9 @@ def stock_dividers(request):
           display:flex; flex-direction:column; align-items:center; justify-content:flex-start;
           padding-top:4mm; text-align:center; line-height:1.05;
           break-inside: avoid; page-break-inside: avoid; }}
-  .tab .range {{ font-weight:800; font-size:6mm; color:#000; white-space:nowrap; }}
-  .tab .symbol {{ width:10mm; height:10mm; object-fit:contain; margin-top:4mm; }}
+  .tab .numrow {{ display:flex; align-items:center; justify-content:center; gap:1.5mm; white-space:nowrap; }}
+  .tab .range {{ font-weight:800; font-size:5mm; color:#000; white-space:nowrap; }}
+  .tab .symbol {{ width:7mm; height:7mm; object-fit:contain; }}
   .tab .energy-icon {{ width:14mm; height:14mm; object-fit:contain; }}
   .tab .label {{ font-weight:800; font-size:4.5mm; color:#000; text-transform:uppercase;
                  letter-spacing:0; margin-top:2mm; white-space:nowrap; }}
