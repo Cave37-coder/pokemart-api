@@ -467,6 +467,9 @@ class ChecklistEntry(models.Model):
     # at the moment it was ticked; price_paid = what the customer actually paid (optional, entered by them).
     value_when_added = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     price_paid = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    # 2026-11-29, Michael: Single Collections let customers capture MULTIPLES -- how many of this one print/variant
+    # they own. Existing ticks are 1. (Checklists ignore it: a tick there still just means "have it".)
+    quantity = models.PositiveIntegerField(default=1)
 
     class Meta:
         constraints = [

@@ -1598,6 +1598,46 @@ def checklist_toggle(request):
     return Response({'checked': True})
 
 
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def checklist_quantities(request):
+    """How many of each print the customer owns for one collection. ?card_set=DEX-25 -> {"<product id>": 2, ...}.
+    (Single Collections only; 2026-11-29.)"""
+    card_set = (request.GET.get('card_set') or '').strip()
+    if not card_set:
+        return Response({'error': 'card_set is required'}, status=400)
+    rows = ChecklistEntry.objects.filter(user=request.user, card_set=card_set).values_list('card_key', 'quantity')
+    return Response({k: q for k, q in rows})
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated])
+def checklist_quantity(request):
+    """Set how many of one print the customer owns. Body: {"card_set","card_key","quantity", "value"?}.
+    quantity 0 (or less) removes the card; 1+ creates the entry if needed and sets the count (capped at 999)."""
+    card_set = (request.data.get('card_set') or '').strip()
+    card_key = (request.data.get('card_key') or '').strip()
+    if not card_set or not card_key:
+        return Response({'error': 'card_set and card_key are required'}, status=400)
+    try:
+        qty = int(request.data.get('quantity'))
+    except (TypeError, ValueError):
+        return Response({'error': 'quantity must be a whole number'}, status=400)
+    existing = ChecklistEntry.objects.filter(user=request.user, card_set=card_set, card_key=card_key).first()
+    if qty <= 0:
+        if existing:
+            existing.delete()
+        return Response({'checked': False, 'quantity': 0})
+    qty = min(qty, 999)
+    if existing:
+        existing.quantity = qty
+        existing.save(update_fields=['quantity'])
+    else:
+        ChecklistEntry.objects.create(user=request.user, card_set=card_set, card_key=card_key, quantity=qty,
+                                      value_when_added=_money(request.data.get('value')))
+    return Response({'checked': True, 'quantity': qty})
+
+
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def checklist_clear_set(request):
