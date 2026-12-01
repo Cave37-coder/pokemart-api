@@ -409,7 +409,16 @@ class PokemonProduct(models.Model):
 
     def generate_pb_id(self):
         if not self.card_set or not self.pokedex_number or not self.card_number:
-            return ""
+            # 2026-12-01: pb_id is unique (not nullable), so every row without a real
+            # card_set/pokedex_number/card_number used to fall back to the same blank
+            # string "" -- fine for the FIRST such row ever saved, but an IntegrityError
+            # (duplicate key on products_pokemonproduct_pb_id_key) for any row after
+            # that. Only hit in practice via a dedicated creation path that sets its own
+            # pb_id first (accessories/cart_link.py "ACC-{pk}", sync_sealed_catalog.py
+            # "SEALED-{pid}") -- a plain Django admin Add (e.g. a manually-added sealed
+            # product) had no such path and crashed on save. self.sku is already unique
+            # and already generated above in save() by the time this runs, so reuse it.
+            return f"PB-{self.sku}" if self.sku else ""
         era_code = self.card_set.era.code if self.card_set.era else "XX"
         set_code = self.card_set.code
         pokedex = str(self.pokedex_number).zfill(3)
