@@ -8,7 +8,7 @@ builder = "nixpacks"
 # sync doesn't skip the Monday promo run.
 # 2026-10-30: update_prep_time added first -- recalculates the order
 # preparation time shown on the landing/checkout pages (fast, DB only).
-startCommand = "python manage.py update_prep_time; python manage.py sync_prices_only; python manage.py sync_promos --weekly-day mon --email; python manage.py sync_blister_cosmos --weekly-day mon"
+startCommand = "python manage.py update_prep_time; python manage.py sync_prices_only; python manage.py sync_promos --weekly-day mon --email; python manage.py sync_blister_cosmos --weekly-day mon; python manage.py send_collection_reminders --weekly-day wed"
 # ROOT CAUSE (2026-09-18, Michael: "the price sync is not working on the
 # site!!!"): this file had a startCommand but no cronSchedule -- Railway's
 # config-as-code cron field lives here (deploy.cronSchedule), sibling to

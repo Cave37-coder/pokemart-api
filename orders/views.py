@@ -1765,7 +1765,9 @@ class AdminOrderListView(generics.ListAPIView):
             # Same default as OrderAdmin's changelist -- open orders only,
             # unless a status is explicitly requested (including 'cancelled'
             # or 'invoiced' themselves).
-            qs = qs.exclude(status__in=['cancelled', 'invoiced'])
+            # 2026-12-01: 'ready' (Ready for Collection) orders live in the
+            # staff "Collection Orders" tab (?status=ready), not here.
+            qs = qs.exclude(status__in=['cancelled', 'invoiced', 'ready'])
 
         paid_filter = self.request.query_params.get('paid')
         if paid_filter in ('yes', 'no'):
