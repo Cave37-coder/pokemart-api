@@ -248,7 +248,6 @@ def unlink_promos(modeladmin, request, queryset):
     messages.success(request, f"Removed {n} link(s). Regenerate the checklist data.")
 
 
-@admin.register(PokemonProduct)
 class PokemonProductAdminForm(forms.ModelForm):
     # 2026-12-01, Michael: free-typing "Sealed" into the Supertype box (used for all
     # sorts of other things -- card stage, Trainer kind, "Accessory" -- see the
@@ -284,6 +283,7 @@ class PokemonProductAdminForm(forms.ModelForm):
         return instance
 
 
+@admin.register(PokemonProduct)
 class PokemonProductAdmin(admin.ModelAdmin):
     # wanted_by_count: 2026-08-07, community wishlist feature -- lets Michael
     # sort/scan the whole catalog by customer demand (wishlist adds) right
