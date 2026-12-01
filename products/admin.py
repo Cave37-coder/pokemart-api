@@ -249,6 +249,41 @@ def unlink_promos(modeladmin, request, queryset):
 
 
 @admin.register(PokemonProduct)
+class PokemonProductAdminForm(forms.ModelForm):
+    # 2026-12-01, Michael: free-typing "Sealed" into the Supertype box (used for all
+    # sorts of other things -- card stage, Trainer kind, "Accessory" -- see the
+    # Sealed Product fieldset description) risks a silent typo nobody notices.
+    # This checkbox is the only thing that writes the literal string "Sealed" --
+    # tick it, save, done. Supertype itself stays the same freeform field
+    # everywhere else (cards, Energy, Accessory linking untouched).
+    mark_as_sealed = forms.BooleanField(
+        required=False,
+        label="Mark as Sealed Product",
+        help_text="Sets Supertype to exactly \"Sealed\" on save -- no typing, no typo risk. "
+                   "Untick to clear Supertype back to blank.",
+    )
+
+    class Meta:
+        model = PokemonProduct
+        fields = "__all__"
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        if self.instance and self.instance.pk:
+            self.fields["mark_as_sealed"].initial = (self.instance.supertype == "Sealed")
+
+    def save(self, commit=True):
+        instance = super().save(commit=False)
+        if self.cleaned_data.get("mark_as_sealed"):
+            instance.supertype = "Sealed"
+        elif instance.supertype == "Sealed":
+            instance.supertype = ""
+        if commit:
+            instance.save()
+            self.save_m2m()
+        return instance
+
+
 class PokemonProductAdmin(admin.ModelAdmin):
     # wanted_by_count: 2026-08-07, community wishlist feature -- lets Michael
     # sort/scan the whole catalog by customer demand (wishlist adds) right
@@ -261,6 +296,7 @@ class PokemonProductAdmin(admin.ModelAdmin):
     list_editable = ["price", "stock"]
     actions = [link_promos_to_set, unlink_promos]
     ordering = ["-card_set__release_date", "card_number"]
+    form = PokemonProductAdminForm
 
     def get_queryset(self, request):
         from django.db.models import Count
@@ -276,7 +312,7 @@ class PokemonProductAdmin(admin.ModelAdmin):
                       "variant_override", "supertype", "rarity", "hp", "stock", "pos_stock", "is_active"]
         }),
         ("Sealed Product (tins, boxes, bundles, ETBs)", {
-            "fields": ["sealed_set_name", "card_subtypes"],
+            "fields": ["mark_as_sealed", "sealed_set_name", "card_subtypes"],
             "description": (
                 "Only used when Supertype above is set to exactly &quot;Sealed&quot; (case matters -- "
                 "custom_collections.py, sealed_collection.py and the sync commands all match it exactly) "
