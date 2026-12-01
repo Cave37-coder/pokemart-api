@@ -84,7 +84,7 @@ def _section(set_name, products, bg, border):
 </td></tr>'''
 
 
-def _build_email_html(display_name, site_url, unsubscribe_url, groups):
+def _build_email_html(display_name, site_url, unsubscribe_url, groups, note=None):
     colours = [("#fff7f2", "#ffddc7"), ("#f5f7ff", "#d9e0ff"), ("#f2fbf5", "#cdeedd"), ("#fdf6ff", "#ecd5f7")]
     sections = "\n".join(_section(s, ps, *colours[i % len(colours)]) for i, (s, ps) in enumerate(groups.items()))
     total = sum(len(v) for v in groups.values())
@@ -107,6 +107,8 @@ def _build_email_html(display_name, site_url, unsubscribe_url, groups):
     all live on the site now. Sealed goes fast, so grab yours while it lasts.
   </p>
 </td></tr>
+
+{f'<tr><td style="padding:0 32px 4px"><p style="font-size:13px;color:#666;line-height:1.6;margin:0;padding:10px 14px;background:#f7f7fb;border-radius:8px">{escape(note)}</p></td></tr>' if note else ""}
 {sections}
 <tr><td style="padding:16px 32px 4px" align="center">
   <a href="{site_url}/sealed" style="display:inline-block;background:#ff6b35;color:#fff;text-decoration:none;font-size:14px;font-weight:700;padding:12px 28px;border-radius:8px">Shop Sealed &rarr;</a>
@@ -134,6 +136,7 @@ class Command(BaseCommand):
         parser.add_argument("--live", action="store_true", help="Send to every real customer instead of the test address.")
         parser.add_argument("--status", action="store_true", help="Show progress of a live send and exit.")
         parser.add_argument("--restart", action="store_true", help="Ignore saved progress and start the live send over.")
+        parser.add_argument("--note", help="Optional extra line of text shown above the product list (e.g. a restocking teaser).")
 
     def handle(self, *args, **o):
         if o["status"]:
@@ -172,7 +175,7 @@ class Command(BaseCommand):
             except User.DoesNotExist:
                 self.stdout.write(self.style.ERROR(f"No account with email {TEST_RECIPIENT_EMAIL}."))
                 return
-            ok = self._send_one(user, site_url, api_url, make_unsubscribe_token, groups)
+            ok = self._send_one(user, site_url, api_url, make_unsubscribe_token, groups, o.get("note"))
             self.stdout.write(self.style.SUCCESS("Test email sent -- check inbox and spam.") if ok
                               else self.style.ERROR("Test send failed -- nothing went to customers."))
             return
@@ -198,7 +201,7 @@ class Command(BaseCommand):
         failed = []
         for i, u in enumerate(todo, 1):
             k = u.email.strip().lower()
-            if self._send_one(u, site_url, api_url, make_unsubscribe_token, groups):
+            if self._send_one(u, site_url, api_url, make_unsubscribe_token, groups, o.get("note")):
                 state["sent"].append(k)
             else:
                 failed.append(k)
@@ -215,10 +218,10 @@ class Command(BaseCommand):
         self.stdout.write(self.style.SUCCESS(
             f"Done. Sent: {len(state['sent'])}  Failed: {len(failed)}  (re-run --live to retry failures)"))
 
-    def _send_one(self, user, site_url, api_url, make_unsubscribe_token, groups):
+    def _send_one(self, user, site_url, api_url, make_unsubscribe_token, groups, note=None):
         name = (user.first_name or user.username or "Trainer").strip()
         unsub = f"{api_url}/api/auth/unsubscribe/{make_unsubscribe_token(user)}/"
-        html = _build_email_html(name, site_url, unsub, groups)
+        html = _build_email_html(name, site_url, unsub, groups, note)
         msg = EmailMultiAlternatives(subject=SUBJECT, body=strip_tags(html), to=[user.email])
         msg.attach_alternative(html, "text/html")
         for attempt in range(3):
