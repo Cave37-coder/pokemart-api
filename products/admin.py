@@ -256,7 +256,7 @@ class PokemonProductAdmin(admin.ModelAdmin):
     # it's a real DB-level count (sortable via admin_order_field), not a
     # per-row Python query.
     list_display = ["name", "card_set", "sealed_set_name", "variant_override", "price", "stock", "pos_stock", "is_active", "wanted_by_count"]
-    list_filter = ["supertype", "card_set__era", "card_set", "variant_override", "is_active"]
+    list_filter = ["supertype", "card_set__era", "card_set", "card_subtypes", "variant_override", "is_active"]
     search_fields = ["name", "sku", "card_set__name", "card_set__code", "sealed_set_name"]
     list_editable = ["price", "stock"]
     actions = [link_promos_to_set, unlink_promos]
@@ -275,8 +275,19 @@ class PokemonProductAdmin(admin.ModelAdmin):
             "fields": ["sku", "name", "name_japanese", "card_set", "card_number",
                       "variant_override", "supertype", "rarity", "hp", "stock", "pos_stock", "is_active"]
         }),
+        ("Sealed Product (tins, boxes, bundles, ETBs)", {
+            "fields": ["sealed_set_name", "card_subtypes"],
+            "description": (
+                "Only used when Supertype above is set to exactly &quot;Sealed&quot; (case matters -- "
+                "custom_collections.py, sealed_collection.py and the sync commands all match it exactly) "
+                "and Card set is left blank, the same way sync_sealed_catalog creates these rows. Sealed "
+                "Set Name is the set/product line, e.g. &quot;Mega Evolution&quot;; Card Subtypes is the "
+                "product type, e.g. &quot;Tin&quot;, &quot;Booster Box&quot;, &quot;Elite Trainer Box&quot;."
+            ),
+        }),
         ("Standard Prices (ZAR)", {
-            "fields": ["price", "price_normal", "price_holo", "price_reverse_holo", "price_first_edition"],
+            "fields": ["price", "price_locked", "price_normal", "price_holo", "price_reverse_holo", "price_first_edition"],
+            "description": "Tick Price Locked to keep a manually-set price -- the nightly TCGCSV price sync and sync_sealed_catalog will never overwrite a locked row's price.",
         }),
         ("Ball Variant Prices (ZAR)", {
             "fields": ["price_pokeball", "price_masterball", "price_friendball",
