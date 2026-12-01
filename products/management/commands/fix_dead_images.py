@@ -16,6 +16,7 @@ Cards TCGplayer has no picture for are listed at the end (they need a manual ima
 """
 import json
 import os
+import re
 import time
 
 import requests
@@ -27,6 +28,73 @@ from products.models import PokemonProduct
 
 PROGRESS_TXT = "fix_dead_images_progress.txt"
 PROGRESS_JSON = "fix_dead_images_progress.json"
+
+
+TCGDEX = "https://api.tcgdex.net/v2/en"
+_PROMO_CODE = re.compile(r"\b((?:BW|XY|SM|SWSH|HGSS|DP|SVP|SV)\d+)\b", re.I)
+_NUM_DENOM = re.compile(r"\b(\d{1,3})\s*/\s*(\d{1,3})\b")
+_name_cache = {}
+_card_cache = {}
+
+
+def _get_json(url):
+    for attempt in range(3):
+        try:
+            r = requests.get(url, timeout=20)
+            if r.status_code == 404:
+                return None
+            r.raise_for_status()
+            time.sleep(0.25)  # be polite to the free API
+            return r.json()
+        except Exception:
+            time.sleep(1 + attempt)
+    return None
+
+
+def tcgdex_lookup(p):
+    """Best-effort TCGdex match for a card TCGplayer has no picture for.
+    Match = same name AND (promo code like XY27/SM231, or card number + the set's printed total).
+    Ambiguous or no match -> None (we never guess a wrong picture). Returns (image_url, note) or None."""
+    if not p.card_set_id:
+        return None  # sealed products: TCGdex only has cards
+    base = re.sub(r"\[[^\]]*\]|\([^)]*\)", "", p.name)
+    base = re.split(r"\s+-\s+", base)[0].strip()
+    if not base:
+        return None
+    m = _PROMO_CODE.search(p.name)
+    code = m.group(1).upper() if m else None
+    num = denom = None
+    if not code:
+        m = _NUM_DENOM.search(p.name)
+        if m:
+            num, denom = int(m.group(1)), int(m.group(2))
+        elif (p.card_number or "").strip().isdigit() and p.card_set.total_cards:
+            num, denom = int(p.card_number), int(p.card_set.total_cards)
+        else:
+            return None
+    if base not in _name_cache:
+        _name_cache[base] = _get_json(f"{TCGDEX}/cards?name={requests.utils.quote(base)}") or []
+    hits = []
+    for c in _name_cache[base]:
+        local = str(c.get("localId", "")).upper()
+        if code:
+            if local == code:
+                hits.append(c)
+        elif local.lstrip("0") == str(num):
+            if c["id"] not in _card_cache:
+                _card_cache[c["id"]] = _get_json(f"{TCGDEX}/cards/{c['id']}") or {}
+            official = ((_card_cache[c["id"]].get("set") or {}).get("cardCount") or {}).get("official")
+            if official == denom:
+                hits.append(c)
+    hits = [h for h in hits if h.get("image")]
+    if len(hits) != 1:
+        return None
+    img = hits[0]["image"]
+    for q in ("high.png", "low.png"):
+        if loads(f"{img}/{q}"):
+            stamped = bool(re.search(r"prerelease|staff|finalist|champion|top (sixteen|thirty)|quarter|semi|pattern|world", p.name, re.I))
+            return f"{img}/{q}", ("base card art, no stamp/pattern" if stamped else "exact card")
+    return None
 
 
 def loads(url):
@@ -46,6 +114,8 @@ class Command(BaseCommand):
         parser.add_argument("--set", dest="set_code")
         parser.add_argument("--ids", help="comma-separated PokemonProduct ids")
         parser.add_argument("--from-csv", help="an audit_images_*.csv: fix every card it flags DEAD_URL or MISSING")
+        parser.add_argument("--tcgdex", action="store_true",
+                            help="when TCGplayer has no picture, try TCGdex (exact card match only; rehosted to R2)")
         parser.add_argument("--apply", action="store_true")
         parser.add_argument("--status", action="store_true")
 
@@ -95,9 +165,19 @@ class Command(BaseCommand):
                         if new:
                             break
                 label = f"{p.card_set.code if p.card_set else '-'} #{p.card_number} {p.name[:44]} [{p.variant_override or 'N'}]"
+                via = ""
+                if not new and o["tcgdex"]:
+                    try:
+                        hit = tcgdex_lookup(p)
+                        if hit:
+                            src, note = hit
+                            new = info.rehost_card_image(p, src) if o["apply"] else "(would fetch)"
+                            via = f" via TCGdex ({note})"
+                    except Exception as e:
+                        self.stdout.write(self.style.WARNING(f"    {p.name}: TCGdex {e}"))
                 if new:
                     fixed += 1
-                    self.stdout.write(f"  {'FIXED' if o['apply'] else 'WOULD FIX'}  {label}")
+                    self.stdout.write(f"  {'FIXED' if o['apply'] else 'WOULD FIX'}{via}  {label}")
                     if o["apply"]:
                         PokemonProduct.objects.filter(pk=p.pk).update(image_url=new)
                 else:
