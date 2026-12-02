@@ -30,7 +30,7 @@ from products.models import CardSet, Era
 APPLY = os.environ.get("CARDSET_APPLY") == "1"
 
 SET_CODE = "DLR"
-SET_NAME = "ME06: Delta Reign"
+SET_NAME = "Delta Reign"
 ERA_CODE = "MEG"
 RELEASE_DATE = date(2026, 11, 6)
 
