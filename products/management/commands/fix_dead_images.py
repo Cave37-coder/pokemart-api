@@ -64,12 +64,17 @@ def tcgdex_lookup(p):
     m = _PROMO_CODE.search(p.name)
     code = m.group(1).upper() if m else None
     num = denom = None
+    cn = str(p.card_number or "").strip()
     if not code:
+        # promo sets: PR-XY #91 -> XY91 (name often has no code)
+        prefix = {"PR-XY": "XY", "PR-BLW": "BW", "PR-HS": "HGSS", "PR-SWSH": "SWSH", "PR-DP": "DP"}.get(p.card_set.code)
         m = _NUM_DENOM.search(p.name)
-        if m:
+        if prefix and cn.isdigit() and not m:
+            code = f"{prefix}{int(cn)}"
+        elif m:
             num, denom = int(m.group(1)), int(m.group(2))
-        elif (p.card_number or "").strip().isdigit() and p.card_set.total_cards:
-            num, denom = int(p.card_number), int(p.card_set.total_cards)
+        elif cn.isdigit() and p.card_set.total_cards:
+            num, denom = int(cn), int(p.card_set.total_cards)
         else:
             return None
     if base not in _name_cache:
