@@ -21,6 +21,8 @@ import time
 
 import requests
 from django.core.management.base import BaseCommand
+from django.db import connection
+from django.db.utils import OperationalError
 from django.db.models import Q
 
 from products import card_info as info
@@ -184,7 +186,16 @@ class Command(BaseCommand):
                     fixed += 1
                     self.stdout.write(f"  {'FIXED' if o['apply'] else 'WOULD FIX'}{via}  {label}")
                     if o["apply"]:
-                        PokemonProduct.objects.filter(pk=p.pk).update(image_url=new)
+                        # Railway drops idle DB connections during the slow image downloads: reconnect + retry
+                        for attempt in range(4):
+                            try:
+                                connection.close()
+                                PokemonProduct.objects.filter(pk=p.pk).update(image_url=new)
+                                break
+                            except OperationalError:
+                                if attempt == 3:
+                                    self.stdout.write(self.style.ERROR(f"    could not save {label}; re-run to retry"))
+                                time.sleep(2 * (attempt + 1))
                 else:
                     nopic.append(label)
                     self.stdout.write(self.style.WARNING(f"  NO PICTURE ON TCGPLAYER  {label}"))
