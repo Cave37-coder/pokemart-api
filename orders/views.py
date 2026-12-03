@@ -2457,7 +2457,7 @@ class AdminTradeDayView(APIView):
                 return Response({'error': 'Price is not a number.'}, status=status.HTTP_400_BAD_REQUEST)
             PokemonProduct.objects.filter(pk=p.pk).update(stock=p.stock - qty)   # held off the site
             item = TradeDayItem.objects.create(
-                product=p, name=p.name, set_name=p.card_set.name if p.card_set else '', card_number=p.card_number or '',
+                product=p, name=p.name, set_name=(p.card_set.name if p.card_set else '') or p.sealed_set_name or '', card_number=p.card_number or '',
                 variant=p.variant_override or '', condition=p.condition or '', quantity=qty, unit_price=price,
                 created_by=request.user)
         return Response(_td_row(item), status=status.HTTP_201_CREATED)
@@ -2558,51 +2558,103 @@ class AdminTradeDayLabelView(APIView):
 
 
 class AdminPosCardSearchView(APIView):
-    """The Manual Invoice POS card search, for the staff dashboard (JWT) -- same behaviour as
-    orders/admin.py pos_search_view: set browse or 2+ char free text, optional variant, Near Mint as the
-    standard row plus played copies that have stock as their own rows, 60 per page with a paginator.
-    Used by the Trade Day tab (2026-12-03, Michael: 'same format as manual invoice')."""
+    """Card / sealed / accessory search for the staff dashboard's Trade Day tab (JWT), modelled on the Manual
+    Invoice POS search (orders/admin.py pos_search_view). Everything lives on PokemonProduct rows:
+      kind=cards (default)  supertype not Sealed/Accessory. Set browse lists the WHOLE set (no paging); free text
+                            (2+ chars) is paged 60 at a time. Near Mint is the standard row; a played copy with
+                            stock is its own row. Optional variant.
+      kind=sealed           supertype 'Sealed': filters sealed_set (set name) / sealed_type (product type) / term.
+      kind=accessories      supertype 'Accessory': filter category / term.
+      in_stock=1            only rows with stock (the Trade Day default); in_stock=0 shows everything.
+    Response: results, total, page, pages, page_size (+ facets for sealed / accessories)."""
     permission_classes = [IsAdminUser]
+    PAGE_SIZE = 60
 
     def get(self, request):
         from django.db.models import Case, IntegerField, Value, When
         q = request.query_params
+        kind = q.get('kind', 'cards')
         term, set_code, variant = q.get('term', '').strip(), q.get('set_code', '').strip(), q.get('variant', '').strip()
-        if not set_code and len(term) < 2:
-            return Response({'results': [], 'total': 0, 'page': 1, 'pages': 1, 'page_size': 60})
-        products = (PokemonProduct.objects.select_related('card_set')
-                    .filter(Q(condition='NM') | Q(stock__gt=0))
-                    .annotate(cond_rank=Case(When(Q(condition='NM'), then=Value(0)), default=Value(1),
-                                             output_field=IntegerField())))
-        if set_code:
-            shared = PokemonProduct.objects.filter(also_in_sets__code=set_code).values('id')
-            products = products.filter(Q(card_set__code=set_code) | Q(id__in=shared))
-            if term:
-                products = products.filter(name__icontains=term)
-            if variant:
-                products = products.filter(variant_override=variant)
-            products = products.order_by('card_number', 'variant_sort', 'name', 'cond_rank', 'condition')
-            from products.energy_order import ERA_ENERGY_SET_CODES, browse_sort_key
-            if set_code in ERA_ENERGY_SET_CODES:
-                products = sorted(products[:2500], key=lambda p: (browse_sort_key(p), p.cond_rank))
+        in_stock = q.get('in_stock', '1') != '0'
+        facets = {}
+        empty = {'results': [], 'total': 0, 'page': 1, 'pages': 1, 'page_size': self.PAGE_SIZE}
+
+        if kind == 'sealed':
+            products = PokemonProduct.objects.filter(supertype='Sealed')
+            facets = {
+                'sets': sorted(x for x in products.exclude(sealed_set_name='').values_list('sealed_set_name', flat=True).distinct() if x),
+                'types': sorted(x for x in products.exclude(card_subtypes='').values_list('card_subtypes', flat=True).distinct() if x),
+            }
+            if q.get('sealed_set'):
+                products = products.filter(sealed_set_name=q['sealed_set'])
+            if q.get('sealed_type'):
+                products = products.filter(card_subtypes=q['sealed_type'])
+            for word in term.split():
+                products = products.filter(Q(name__icontains=word) | Q(sealed_set_name__icontains=word) | Q(card_subtypes__icontains=word))
+            if in_stock:
+                products = products.filter(stock__gt=0)
+            products = products.order_by('sealed_set_name', 'card_subtypes', 'name')
+        elif kind == 'accessories':
+            from accessories.models import Accessory
+            products = PokemonProduct.objects.filter(supertype='Accessory')
+            facets = {'categories': [list(c) for c in Accessory.CATEGORY_CHOICES]}
+            if q.get('category'):
+                products = products.filter(accessory_listing__category=q['category'])
+            for word in term.split():
+                products = products.filter(Q(name__icontains=word) | Q(accessory_listing__manufacturer__icontains=word)
+                                           | Q(accessory_listing__sku__iexact=word))
+            if in_stock:
+                products = products.filter(stock__gt=0)
+            products = products.order_by('name')
         else:
-            products = products.filter(
-                Q(name__icontains=term) | Q(sku__icontains=term) |
-                Q(card_set__name__icontains=term) | Q(card_set__code__icontains=term))
-            if variant:
-                products = products.filter(variant_override=variant)
-            products = products.order_by('-card_set__release_date', 'name', 'card_number', 'cond_rank', 'condition')
-        PAGE_SIZE = 60
+            if not set_code and len(term) < 2:
+                return Response(empty)
+            base = PokemonProduct.objects.select_related('card_set').exclude(supertype__in=['Sealed', 'Accessory'])
+            if in_stock:
+                base = base.filter(stock__gt=0)       # NM or played, whichever has stock
+            else:
+                base = base.filter(Q(condition='NM') | Q(stock__gt=0))
+            products = base.annotate(cond_rank=Case(When(Q(condition='NM'), then=Value(0)), default=Value(1),
+                                                    output_field=IntegerField()))
+            if set_code:
+                shared = PokemonProduct.objects.filter(also_in_sets__code=set_code).values('id')
+                products = products.filter(Q(card_set__code=set_code) | Q(id__in=shared))
+                if term:
+                    products = products.filter(name__icontains=term)
+                if variant:
+                    products = products.filter(variant_override=variant)
+                products = products.order_by('card_number', 'variant_sort', 'name', 'cond_rank', 'condition')
+                from products.energy_order import ERA_ENERGY_SET_CODES, browse_sort_key
+                if set_code in ERA_ENERGY_SET_CODES:
+                    products = sorted(products[:2500], key=lambda p: (browse_sort_key(p), p.cond_rank))
+            else:
+                products = products.filter(
+                    Q(name__icontains=term) | Q(sku__icontains=term) |
+                    Q(card_set__name__icontains=term) | Q(card_set__code__icontains=term))
+                if variant:
+                    products = products.filter(variant_override=variant)
+                products = products.order_by('-card_set__release_date', 'name', 'card_number', 'cond_rank', 'condition')
+
         total = len(products) if isinstance(products, list) else products.count()
-        pages = max(1, -(-total // PAGE_SIZE))
-        try:
-            page = min(max(1, int(q.get('page', 1))), pages)
-        except (TypeError, ValueError):
-            page = 1
-        products = products[(page - 1) * PAGE_SIZE: page * PAGE_SIZE]
+        if kind == 'cards' and set_code:        # a set browse is never paged: the whole set is listed (cap 2500)
+            page, pages = 1, 1
+            products = products[:2500]
+        else:
+            pages = max(1, -(-total // self.PAGE_SIZE))
+            try:
+                page = min(max(1, int(q.get('page', 1))), pages)
+            except (TypeError, ValueError):
+                page = 1
+            products = products[(page - 1) * self.PAGE_SIZE: page * self.PAGE_SIZE]
+        rows = list(products)
+        if kind != 'cards':
+            for p in rows:
+                p.card_set = None
         return Response({'results': [{
             'id': p.id, 'name': p.name, 'condition': p.condition,
-            'set_name': p.card_set.name if p.card_set else '', 'set_code': p.card_set.code if p.card_set else '',
+            'set_name': (p.card_set.name if p.card_set else '') or (p.sealed_set_name if kind == 'sealed' else ''),
+            'set_code': p.card_set.code if p.card_set else '',
             'card_number': p.card_number or '', 'variant': p.variant_override or '',
+            'type': p.card_subtypes if kind == 'sealed' else '',
             'price': float(p.price or 0), 'stock': p.stock, 'image_url': p.image_url or '',
-        } for p in products], 'total': total, 'page': page, 'pages': pages, 'page_size': PAGE_SIZE})
+        } for p in rows], 'total': total, 'page': page, 'pages': pages, 'page_size': self.PAGE_SIZE, 'facets': facets})
