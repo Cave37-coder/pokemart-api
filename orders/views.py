@@ -6,7 +6,7 @@ from django.contrib import messages
 from django.contrib.admin.views.decorators import staff_member_required
 from django.core.mail import EmailMultiAlternatives
 from django.db import transaction
-from django.db.models import Prefetch, Q
+from django.db.models import F, Prefetch, Q
 from django.http import HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect
 from django.urls import reverse
@@ -2402,3 +2402,156 @@ def email_invoice(request, order_id):
         messages.error(request, f"Failed to email Order #{order.id} invoice: {e}")
 
     return redirect(reverse('admin:orders_order_change', args=[order.id]))
+
+
+# =============================================================================
+# TRADE DAY BAG (2026-12-03) -- cards taken off the site to sell/trade at an event.
+# See orders.models.TradeDayItem for the stock rules. Staff dashboard tab: "Trade Day".
+# =============================================================================
+
+def _td_row(i):
+    return {
+        'id': i.id, 'code': i.code, 'product_id': i.product_id, 'name': i.name, 'set_name': i.set_name,
+        'card_number': i.card_number, 'variant': i.variant, 'condition': i.condition,
+        'quantity': i.quantity, 'unit_price': float(i.unit_price), 'line_total': float(i.unit_price * i.quantity),
+        'status': i.status, 'status_display': i.get_status_display(), 'note': i.note,
+        'invoice_number': i.invoice.invoice_number if i.invoice_id else '',
+        'created_at': i.created_at.isoformat(), 'resolved_at': i.resolved_at.isoformat() if i.resolved_at else None,
+    }
+
+
+class AdminTradeDayView(APIView):
+    """GET: the bag + summary (?status=all for everything, default = still in the bag).
+    POST {product_id, quantity, price?}: take a card off the site into the bag."""
+    permission_classes = [IsAdminUser]
+
+    def get(self, request):
+        from .models import TradeDayItem
+        qs = TradeDayItem.objects.select_related('invoice')
+        shown = qs if request.query_params.get('status') == 'all' else qs.filter(status='out')
+        summary = {}
+        for it in qs:
+            s = summary.setdefault(it.status, {'label': it.get_status_display(), 'cards': 0, 'value': 0.0})
+            s['cards'] += it.quantity
+            s['value'] += float(it.unit_price * it.quantity)
+        return Response({'results': [_td_row(i) for i in shown[:500]], 'summary': summary})
+
+    def post(self, request):
+        from .models import TradeDayItem
+        try:
+            pid = int(request.data.get('product_id'))
+            qty = int(request.data.get('quantity') or 1)
+        except (TypeError, ValueError):
+            return Response({'error': 'product_id and quantity must be numbers.'}, status=status.HTTP_400_BAD_REQUEST)
+        if qty < 1:
+            return Response({'error': 'Quantity must be at least 1.'}, status=status.HTTP_400_BAD_REQUEST)
+        with transaction.atomic():
+            p = PokemonProduct.objects.select_related('card_set').select_for_update().filter(pk=pid).first()
+            if not p:
+                return Response({'error': 'Card not found.'}, status=status.HTTP_404_NOT_FOUND)
+            if p.stock < qty:
+                return Response({'error': f'Only {p.stock} in stock for {p.name}.'}, status=status.HTTP_400_BAD_REQUEST)
+            try:
+                price = Decimal(str(request.data.get('price'))) if request.data.get('price') not in (None, '') else (p.price or Decimal('0'))
+            except Exception:
+                return Response({'error': 'Price is not a number.'}, status=status.HTTP_400_BAD_REQUEST)
+            PokemonProduct.objects.filter(pk=p.pk).update(stock=p.stock - qty)   # held off the site
+            item = TradeDayItem.objects.create(
+                product=p, name=p.name, set_name=p.card_set.name if p.card_set else '', card_number=p.card_number or '',
+                variant=p.variant_override or '', condition=p.condition or '', quantity=qty, unit_price=price,
+                created_by=request.user)
+        return Response(_td_row(item), status=status.HTTP_201_CREATED)
+
+
+class AdminTradeDayActionView(APIView):
+    """POST {action, ids:[...], customer_name?, note?, price?}
+    actions: sold_cash | sold_eft | traded | returned | reopen | remove | set_price | set_note"""
+    permission_classes = [IsAdminUser]
+
+    def post(self, request):
+        from .models import TradeDayItem
+        from django.utils import timezone
+        d = request.data
+        action = d.get('action')
+        ids = [int(x) for x in (d.get('ids') or []) if str(x).isdigit()]
+        if not ids or not action:
+            return Response({'error': 'Pick at least one card.'}, status=status.HTTP_400_BAD_REQUEST)
+        with transaction.atomic():
+            items = list(TradeDayItem.objects.select_for_update().filter(pk__in=ids))
+            if len(items) != len(set(ids)):
+                return Response({'error': 'Some cards were not found (refresh and try again).'}, status=status.HTTP_404_NOT_FOUND)
+            now = timezone.now()
+
+            def give_back(it):          # put held stock back on the site
+                if it.stock_held and it.product_id:
+                    PokemonProduct.objects.filter(pk=it.product_id).update(stock=F('stock') + it.quantity)
+                it.stock_held = False
+
+            if action in ('sold_cash', 'sold_eft'):
+                if any(i.status != 'out' for i in items):
+                    return Response({'error': 'Only cards still in the bag can be sold.'}, status=status.HTTP_400_BAD_REQUEST)
+                for it in items:
+                    give_back(it)     # the Manual Invoice below takes the stock (and cost) the normal way
+                inv = ManualInvoice.objects.create(
+                    customer_name=(d.get('customer_name') or 'Trade Day customer').strip()[:255],
+                    status='complete', payment_method='cash' if action == 'sold_cash' else 'eft', payment_received=True,
+                    internal_note='Trade Day sale: ' + ', '.join(i.code for i in items), created_by=request.user)
+                for it in items:
+                    ManualInvoiceItem.objects.create(
+                        invoice=inv, product=it.product, description=it.name, set_name=it.set_name,
+                        card_number=it.card_number, variant=it.variant or 'N', quantity=it.quantity, unit_price=it.unit_price)
+                    it.status, it.invoice, it.resolved_at = action, inv, now
+                    it.save()
+                return Response({'ok': True, 'invoice_number': inv.invoice_number, 'total': float(inv.total)})
+
+            for it in items:
+                if action == 'traded':
+                    if it.status != 'out':
+                        continue
+                    it.status, it.stock_held, it.resolved_at = 'traded', False, now   # stock stays off the site
+                    if d.get('note'):
+                        it.note = str(d['note'])[:300]
+                elif action in ('returned', 'remove'):
+                    if it.status != 'out':
+                        continue
+                    give_back(it)
+                    if action == 'remove':
+                        it.delete()
+                        continue
+                    it.status, it.resolved_at = 'returned', now
+                elif action == 'reopen':
+                    if it.status == 'traded':
+                        it.status, it.stock_held, it.resolved_at = 'out', True, None
+                    elif it.status == 'returned':
+                        p = PokemonProduct.objects.select_for_update().filter(pk=it.product_id).first() if it.product_id else None
+                        if not p or p.stock < it.quantity:
+                            return Response({'error': f'{it.name}: not enough stock on the site to put back in the bag.'}, status=status.HTTP_400_BAD_REQUEST)
+                        PokemonProduct.objects.filter(pk=p.pk).update(stock=p.stock - it.quantity)
+                        it.status, it.stock_held, it.resolved_at = 'out', True, None
+                    else:
+                        continue
+                elif action == 'set_price':
+                    try:
+                        it.unit_price = Decimal(str(d.get('price')))
+                    except Exception:
+                        return Response({'error': 'Price is not a number.'}, status=status.HTTP_400_BAD_REQUEST)
+                elif action == 'set_note':
+                    it.note = str(d.get('note') or '')[:300]
+                else:
+                    return Response({'error': 'Unknown action.'}, status=status.HTTP_400_BAD_REQUEST)
+                it.save()
+        return Response({'ok': True})
+
+
+class AdminTradeDayLabelView(APIView):
+    """40x30 mm sticker PNG for a Trade Day card."""
+    permission_classes = [IsAdminUser]
+
+    def get(self, request, pk):
+        from .models import TradeDayItem
+        from .labels import trade_label_png
+        item = get_object_or_404(TradeDayItem, pk=pk)
+        resp = HttpResponse(trade_label_png(item), content_type='image/png')
+        resp['Content-Disposition'] = f'inline; filename="{item.code}.png"'
+        resp['Cache-Control'] = 'no-store'
+        return resp

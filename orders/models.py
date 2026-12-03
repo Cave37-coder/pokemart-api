@@ -1413,3 +1413,44 @@ class WeightCalibration(models.Model):
 
     def __str__(self):
         return f"{self.scope_key} {self.card_type}: {self.grams_per_card} g"
+
+
+class TradeDayItem(models.Model):
+    """A card taken off the site to carry to a trade day (Michael, 2026-12-03). While status is 'out' its stock is
+    HELD (taken off the site, so nobody can buy it online). Resolving it:
+      sold_cash / sold_eft -> held stock is put back, then a completed Manual Invoice sells it (which takes the stock
+                              and cost the normal way, so totals and sales history stay right);
+      traded               -> the card is gone (stock stays off); you load what you got via normal buying/stock entry;
+      returned             -> held stock goes back on the site."""
+    STATUS_CHOICES = [
+        ('out', 'In the bag'),
+        ('sold_cash', 'Sold - Cash'),
+        ('sold_eft', 'Sold - EFT'),
+        ('traded', 'Traded'),
+        ('returned', 'Returned to site'),
+    ]
+    product = models.ForeignKey(PokemonProduct, on_delete=models.SET_NULL, null=True, blank=True, related_name='trade_day_items')
+    name = models.CharField(max_length=500)
+    set_name = models.CharField(max_length=255, blank=True)
+    card_number = models.CharField(max_length=20, blank=True)
+    variant = models.CharField(max_length=10, blank=True)
+    condition = models.CharField(max_length=10, blank=True)
+    quantity = models.PositiveIntegerField(default=1)
+    unit_price = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    status = models.CharField(max_length=12, choices=STATUS_CHOICES, default='out', db_index=True)
+    note = models.CharField(max_length=300, blank=True, help_text="e.g. what you got in a trade")
+    invoice = models.ForeignKey(ManualInvoice, on_delete=models.SET_NULL, null=True, blank=True, related_name='trade_day_items')
+    stock_held = models.BooleanField(default=True, help_text="True while this card's stock is held off the site.")
+    created_at = models.DateTimeField(auto_now_add=True)
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+
+    @property
+    def code(self):
+        return f"TD-{self.pk:04d}"
+
+    def __str__(self):
+        return f"{self.code} {self.quantity}x {self.name} [{self.status}]"

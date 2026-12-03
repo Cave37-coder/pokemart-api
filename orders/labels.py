@@ -234,6 +234,21 @@ def manual_label_png(inv):
     return _png(im)
 
 
+def trade_label_png(item):
+    """Trade Day card sticker: logo, TD-code, QR to the card page, card name, set / number / variant,
+    big price, and a bottom strip with the condition (and quantity when more than one)."""
+    pid = item.product_id
+    im, d = _base(item.code, f"{SITE}/cards/{pid}" if pid else SITE)
+    meta = " ".join(x for x in [item.set_name, f"#{item.card_number}" if item.card_number else "",
+                                f"[{item.variant}]" if item.variant and item.variant != "N" else ""] if x)
+    price = f"R{item.unit_price:,.2f}".replace(".00", "")
+    lines = [(item.name, 26), (meta, 20), (price, 40)]
+    _stack(d, lines)
+    cond = (item.condition or "NM").upper()
+    _bar(d, f"{cond}  x{item.quantity}" if item.quantity > 1 else cond)
+    return _png(im)
+
+
 def box_label_png(buy, index=1, total=1):
     """Stock-box label for a buy-in: BUY-#, big BOX #, seller, and 'k of n' when several boxes."""
     im, d = _base(buy.buy_number, f"{SITE}/staff/orders?buy={buy.buy_number}")
