@@ -2446,7 +2446,8 @@ class AdminTradeDayView(APIView):
         if qty < 1:
             return Response({'error': 'Quantity must be at least 1.'}, status=status.HTTP_400_BAD_REQUEST)
         with transaction.atomic():
-            p = PokemonProduct.objects.select_related('card_set').select_for_update().filter(pk=pid).first()
+            # of=('self',): lock only the product row (Postgres can't FOR UPDATE the nullable card_set join)
+            p = PokemonProduct.objects.select_related('card_set').select_for_update(of=('self',)).filter(pk=pid).first()
             if not p:
                 return Response({'error': 'Card not found.'}, status=status.HTTP_404_NOT_FOUND)
             if p.stock < qty:
