@@ -2555,3 +2555,54 @@ class AdminTradeDayLabelView(APIView):
         resp['Content-Disposition'] = f'inline; filename="{item.code}.png"'
         resp['Cache-Control'] = 'no-store'
         return resp
+
+
+class AdminPosCardSearchView(APIView):
+    """The Manual Invoice POS card search, for the staff dashboard (JWT) -- same behaviour as
+    orders/admin.py pos_search_view: set browse or 2+ char free text, optional variant, Near Mint as the
+    standard row plus played copies that have stock as their own rows, 60 per page with a paginator.
+    Used by the Trade Day tab (2026-12-03, Michael: 'same format as manual invoice')."""
+    permission_classes = [IsAdminUser]
+
+    def get(self, request):
+        from django.db.models import Case, IntegerField, Value, When
+        q = request.query_params
+        term, set_code, variant = q.get('term', '').strip(), q.get('set_code', '').strip(), q.get('variant', '').strip()
+        if not set_code and len(term) < 2:
+            return Response({'results': [], 'total': 0, 'page': 1, 'pages': 1, 'page_size': 60})
+        products = (PokemonProduct.objects.select_related('card_set')
+                    .filter(Q(condition='NM') | Q(stock__gt=0))
+                    .annotate(cond_rank=Case(When(Q(condition='NM'), then=Value(0)), default=Value(1),
+                                             output_field=IntegerField())))
+        if set_code:
+            shared = PokemonProduct.objects.filter(also_in_sets__code=set_code).values('id')
+            products = products.filter(Q(card_set__code=set_code) | Q(id__in=shared))
+            if term:
+                products = products.filter(name__icontains=term)
+            if variant:
+                products = products.filter(variant_override=variant)
+            products = products.order_by('card_number', 'variant_sort', 'name', 'cond_rank', 'condition')
+            from products.energy_order import ERA_ENERGY_SET_CODES, browse_sort_key
+            if set_code in ERA_ENERGY_SET_CODES:
+                products = sorted(products[:2500], key=lambda p: (browse_sort_key(p), p.cond_rank))
+        else:
+            products = products.filter(
+                Q(name__icontains=term) | Q(sku__icontains=term) |
+                Q(card_set__name__icontains=term) | Q(card_set__code__icontains=term))
+            if variant:
+                products = products.filter(variant_override=variant)
+            products = products.order_by('-card_set__release_date', 'name', 'card_number', 'cond_rank', 'condition')
+        PAGE_SIZE = 60
+        total = len(products) if isinstance(products, list) else products.count()
+        pages = max(1, -(-total // PAGE_SIZE))
+        try:
+            page = min(max(1, int(q.get('page', 1))), pages)
+        except (TypeError, ValueError):
+            page = 1
+        products = products[(page - 1) * PAGE_SIZE: page * PAGE_SIZE]
+        return Response({'results': [{
+            'id': p.id, 'name': p.name, 'condition': p.condition,
+            'set_name': p.card_set.name if p.card_set else '', 'set_code': p.card_set.code if p.card_set else '',
+            'card_number': p.card_number or '', 'variant': p.variant_override or '',
+            'price': float(p.price or 0), 'stock': p.stock, 'image_url': p.image_url or '',
+        } for p in products], 'total': total, 'page': page, 'pages': pages, 'page_size': PAGE_SIZE})
