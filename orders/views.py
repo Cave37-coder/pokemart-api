@@ -2417,6 +2417,7 @@ def _td_row(i):
         'status': i.status, 'status_display': i.get_status_display(), 'note': i.note,
         'invoice_number': i.invoice.invoice_number if i.invoice_id else '',
         'created_at': i.created_at.isoformat(), 'resolved_at': i.resolved_at.isoformat() if i.resolved_at else None,
+        'image_url': (i.product.image_url or '') if i.product_id else '',   # for the Trade Day flyer
     }
 
 
@@ -2427,7 +2428,7 @@ class AdminTradeDayView(APIView):
 
     def get(self, request):
         from .models import TradeDayItem
-        qs = TradeDayItem.objects.select_related('invoice')
+        qs = TradeDayItem.objects.select_related('invoice', 'product')
         shown = qs if request.query_params.get('status') == 'all' else qs.filter(status='out')
         summary = {}
         for it in qs:
