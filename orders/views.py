@@ -2726,11 +2726,36 @@ def _order_is_paid(order):
     return bool(order.cash_confirmed)  # coc
 
 
+_PULL_VARIANT_LABEL = {
+    'N': 'Normal', 'H': 'Holo', 'RH': 'Reverse Holo', 'FE': '1st Edition', 'CH': 'Cosmos Holo',
+    'DE': 'Deck Exclusive', 'DEH': 'Deck Exclusive Holo', 'CI': 'Cracked Ice Holo', 'TI': 'Tinsel Holo',
+    'ST': '30th Celebration Stamp', 'PB': 'Poke Ball', 'MB': 'Master Ball', 'LB': 'Love Ball',
+    'FB': 'Friend Ball', 'QB': 'Quick Ball', 'UB': 'Ultra Ball', 'DB': 'Dusk Ball', 'TR': 'Team Rocket',
+    'SE': 'Secret', 'PBP': 'Poke Ball Pattern', 'MBP': 'Master Ball Pattern', 'CC': 'Code Card',
+    'TT': 'Trick or Trade', 'HR-EX': 'Illustration Rare', 'EX': 'Double Rare', 'GX': 'GX', 'V': 'V',
+    'VMAX': 'VMAX', 'VSTAR': 'VSTAR', 'RR': 'Rainbow Rare', 'RAD': 'Radiant',
+}
+_NUM_SUFFIX = re.compile(r'\s*[-\u2013]\s*[A-Za-z]{0,6}\d+\s*/\s*[A-Za-z0-9-]+\s*$')
+
+
 def _pull_line(i, box_map, p):
     cs = p.card_set if p else None
+    if p:
+        try:
+            _nm, _pattern = _split_name_pattern(p.name)
+        except Exception:
+            _nm, _pattern = p.name, None
+    else:
+        _nm, _pattern = (i.product_name or i.product_sku or 'Unknown card'), None
+    _nm = _NUM_SUFFIX.sub('', _nm or '').strip() or (i.product_name or 'Unknown card')
+    _code = (p.variant_override or 'N') if p else ''
+    _vlabel = _PULL_VARIANT_LABEL.get(_code, _code)
+    if _pattern:
+        _vlabel = f'{_vlabel} ({_pattern})'
     return {
         'id': i.id,
-        'name': (p.name if p else i.product_name) or i.product_sku or 'Unknown card',
+        'variant_label': _vlabel,
+        'name': _nm,
         'set_name': cs.name if cs else '',
         'set_code': cs.code if cs else '',
         'era': (cs.era.name if cs and cs.era else ''),
