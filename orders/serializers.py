@@ -83,13 +83,13 @@ class OrderSerializer(serializers.ModelSerializer):
         fields = [
     'id', 'status', 'status_display', 'total_price', 'items',
     'tracking', 'payment_method', 'store_credit_applied', 'amount_due',
-    'shipping_cost', 'discount_percent', 'discount_amount',
+    'shipping_cost', 'discount_percent', 'discount_amount', 'coupon_code', 'coupon_amount',
     'delivery_method', 'delivery_address_line1', 'delivery_address_line2',
     'delivery_city', 'delivery_province', 'delivery_postal_code',
     'waybill_number', 'courier_name', 'courier_tracking_url',
     'customer_note', 'created_at', 'collection_date', 'no_rush',
      ]
-        read_only_fields = ['id', 'status', 'total_price', 'created_at', 'shipping_cost', 'discount_percent', 'discount_amount']
+        read_only_fields = ['id', 'status', 'total_price', 'created_at', 'shipping_cost', 'discount_percent', 'discount_amount', 'coupon_code', 'coupon_amount']
 
 
 class OrderStatusUpdateSerializer(serializers.ModelSerializer):

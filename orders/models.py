@@ -174,6 +174,9 @@ class Order(models.Model):
         max_digits=10, decimal_places=2, default=0,
         help_text="Store credit used towards this order. Amount due = Total price - this."
     )
+    # Coupon (2026-12-07): snapshot of the coupon used. coupon_amount is already subtracted from total_price.
+    coupon_code = models.CharField(max_length=40, blank=True)
+    coupon_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
 
     # Payment
     payment_method = models.CharField(max_length=20, choices=PAYMENT_CHOICES, default="payfast", blank=True)
@@ -292,6 +295,9 @@ class Order(models.Model):
 
         if restore_stock:
             self._adjust_stock(direction=1)
+            if self.coupon_code:
+                from .coupons import release_coupon
+                release_coupon(self)
         elif redecrement_stock:
             self._adjust_stock(direction=-1)
 
@@ -1461,3 +1467,42 @@ class TradeDayItem(models.Model):
 
     def __str__(self):
         return f"{self.code} {self.quantity}x {self.name} [{self.status}]"
+
+
+
+# =============================================================================
+# COUPONS (2026-12-07) -- % off / R off / single-use prize codes. See orders/coupons.py.
+# Best single discount wins against the community discount (never stacked).
+# =============================================================================
+class Coupon(models.Model):
+    KIND_CHOICES = [("percent", "% off the order"), ("amount", "R amount off the order")]
+
+    code = models.CharField(max_length=40, unique=True)
+    description = models.CharField(max_length=200, blank=True, help_text="Internal: who/what this is for (prize, thank-you...).")
+    kind = models.CharField(max_length=10, choices=KIND_CHOICES, default="percent")
+    value = models.DecimalField(max_digits=10, decimal_places=2, help_text="Percent (e.g. 10) or Rand amount.")
+    min_spend = models.DecimalField(max_digits=10, decimal_places=2, default=0, help_text="Minimum card subtotal.")
+    max_uses = models.PositiveIntegerField(null=True, blank=True, help_text="Total uses allowed (1 = single-use prize). Blank = unlimited.")
+    per_customer = models.PositiveIntegerField(default=1, help_text="Uses allowed per customer.")
+    uses_count = models.PositiveIntegerField(default=0)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+                             related_name="coupons", help_text="If set, only this customer can use it.")
+    starts_at = models.DateTimeField(null=True, blank=True)
+    expires_at = models.DateTimeField(null=True, blank=True)
+    active = models.BooleanField(default=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+
+    def __str__(self):
+        return f"{self.code} ({'%s%%' % self.value if self.kind == 'percent' else 'R%s' % self.value})"
+
+
+class CouponRedemption(models.Model):
+    coupon = models.ForeignKey(Coupon, on_delete=models.CASCADE, related_name="redemptions")
+    order = models.ForeignKey(Order, on_delete=models.CASCADE, related_name="coupon_redemptions")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+")
+    amount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+    created_at = models.DateTimeField(auto_now_add=True)

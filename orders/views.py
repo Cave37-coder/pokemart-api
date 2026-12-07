@@ -17,7 +17,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from products.models import PokemonProduct
-from .models import Cart, CartItem, Order, OrderItem, OrderTracking, ManualInvoice, ManualInvoiceItem, BuyOrder, BuyOrderItem, BulkSortEntry, community_discount_percent
+from .models import Coupon, Cart, CartItem, Order, OrderItem, OrderTracking, ManualInvoice, ManualInvoiceItem, BuyOrder, BuyOrderItem, BulkSortEntry, community_discount_percent
 from .banking import EFT_BANKING_DETAILS_HTML
 from .serializers import (
     CartSerializer, CartItemSerializer, OrderSerializer,
@@ -316,7 +316,21 @@ class CheckoutView(APIView):
             if discount_percent else Decimal('0.00')
         )
 
-        total = subtotal - discount_amount + shipping_cost
+        # Coupon (2026-12-07): best single discount wins -- a coupon replaces the community discount when it is
+        # worth more, otherwise it is ignored (never stacked). Re-checked here under a row lock.
+        from . import coupons as _coupons
+        coupon_obj, coupon_amt, coupon_code = None, Decimal('0.00'), ''
+        raw_code = request.data.get('coupon_code')
+        if raw_code:
+            cq = _coupons.quote(request.user, raw_code, subtotal, discount_amount, lock=True)
+            if not cq['valid']:
+                return Response({'error': cq['error']}, status=status.HTTP_400_BAD_REQUEST)
+            if cq['beats_community']:
+                coupon_obj, coupon_amt, coupon_code = cq['coupon'], cq['amount'], cq['coupon'].code
+                discount_percent, discount_amount = Decimal('0'), Decimal('0.00')
+        eff_discount_pct = ((discount_amount + coupon_amt) * Decimal('100') / subtotal) if subtotal else Decimal('0')
+
+        total = subtotal - discount_amount - coupon_amt + shipping_cost
 
         # Store credit (2026-10-27): "Use my store credit" at checkout takes
         # as much of the order as the balance covers; the rest is paid by the
@@ -328,7 +342,7 @@ class CheckoutView(APIView):
             # Michael 2026-11-22: cards flagged "no store credit" (very high value) can't be paid with credit. Credit
             # applies to everything else (their share after the community discount excluded from what credit can cover).
             blocked = sum((i.subtotal for i in items if i.product.no_store_credit), Decimal('0.00'))
-            blocked_after_discount = (blocked * (Decimal('100') - (discount_percent or Decimal('0'))) / Decimal('100')).quantize(Decimal('0.01'))
+            blocked_after_discount = (blocked * (Decimal('100') - eff_discount_pct) / Decimal('100')).quantize(Decimal('0.01'))
             credit_cap = max(total - blocked_after_discount, Decimal('0.00'))
             credit_to_use = min(credit.balance(request.user), credit_cap).quantize(Decimal('0.01'))
         fully_credit = credit_to_use > 0 and credit_to_use >= total
@@ -344,6 +358,8 @@ class CheckoutView(APIView):
             discount_percent=discount_percent,
             discount_amount=discount_amount,
             store_credit_applied=credit_to_use,
+            coupon_code=coupon_code,
+            coupon_amount=coupon_amt,
             status=order_status,
             payment_method=order_payment,
             shipping_method=shipping_method,
@@ -361,6 +377,8 @@ class CheckoutView(APIView):
             collection_date=collection_date,
             no_rush=no_rush,
         )
+        if coupon_obj is not None:
+            _coupons.redeem(coupon_obj, order, request.user, coupon_amt)
         if credit_to_use > 0:
             try:
                 credit.set_order_credit(order, credit_to_use)
@@ -2291,7 +2309,8 @@ def _build_invoice_html(order, show_controls=True):
     subtotal = sum(float(item.price_at_purchase) * getattr(item, '_supplied', item.quantity) for item in items)
     shipping = float(order.shipping_cost or 0)
     discount_amount = float(order.discount_amount or 0)
-    total = subtotal - discount_amount + shipping
+    coupon_amt = float(order.coupon_amount or 0)
+    total = subtotal - discount_amount - coupon_amt + shipping
     item_count = sum(getattr(i, '_supplied', i.quantity) for i in items)
     refund_row = ''
     if refund_total:
@@ -2375,6 +2394,7 @@ def _build_invoice_html(order, show_controls=True):
   <table style="width:260px">
     <tr><td style="padding:2px 8px;color:#555">Subtotal ({item_count} items)</td><td style="padding:2px 8px;text-align:right">R {subtotal:.2f}</td></tr>
     {f'<tr><td style="padding:2px 8px;color:#2e7d32">Community discount ({order.discount_percent:.0f}%)</td><td style="padding:2px 8px;text-align:right;color:#2e7d32">-R {discount_amount:.2f}</td></tr>' if discount_amount else ''}
+    {f'<tr><td style="padding:2px 8px;color:#2e7d32">Coupon {order.coupon_code}</td><td style="padding:2px 8px;text-align:right;color:#2e7d32">-R {coupon_amt:.2f}</td></tr>' if coupon_amt else ''}
     {f'<tr><td style="padding:2px 8px;color:#555">Shipping</td><td style="padding:2px 8px;text-align:right">R {shipping:.2f}</td></tr>' if shipping else ''}
     <tr style="font-weight:bold;font-size:14px;border-top:2px solid #ff6b35"><td style="padding:5px 8px">TOTAL</td><td style="padding:5px 8px;text-align:right;color:#ff6b35">R {total:.2f}</td></tr>
     {refund_row}
@@ -2853,3 +2873,115 @@ class AdminPullSheetView(APIView):
         data = _pull_sheet_data(order)
         data['refund_credited'] = bool(action == 'refund' and data['paid'])
         return Response(data)
+
+
+
+# =============================================================================
+# COUPONS API (2026-12-07)
+# =============================================================================
+class CouponValidateView(APIView):
+    """Customer checkout: does this code work on my pile right now, and what does it take off?"""
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        from . import coupons as _coupons
+        cart, _ = Cart.objects.get_or_create(user=request.user)
+        items = [i for i in cart.items.select_related('product').all() if i.product is not None]
+        subtotal = sum((i.subtotal for i in items), Decimal('0.00'))
+        pct = community_discount_percent(request.user)
+        community = (subtotal * pct / Decimal('100')).quantize(Decimal('0.01')) if pct else Decimal('0.00')
+        q = _coupons.quote(request.user, request.data.get('code'), subtotal, community)
+        if not q['valid']:
+            return Response({'valid': False, 'error': q['error']})
+        return Response({'valid': True, 'code': q['coupon'].code, 'amount': str(q['amount']),
+                         'beats_community': q['beats_community'], 'message': q['message']})
+
+
+def _coupon_row(c):
+    return {
+        'id': c.id, 'code': c.code, 'description': c.description, 'kind': c.kind, 'value': str(c.value),
+        'min_spend': str(c.min_spend), 'max_uses': c.max_uses, 'per_customer': c.per_customer,
+        'uses_count': c.uses_count, 'active': c.active,
+        'customer': (c.user.get_full_name() or c.user.username) if c.user_id else '',
+        'starts_at': c.starts_at.isoformat() if c.starts_at else None,
+        'expires_at': c.expires_at.isoformat() if c.expires_at else None,
+        'created_at': c.created_at.isoformat(),
+    }
+
+
+class AdminCouponView(APIView):
+    permission_classes = [IsAdminUser]
+
+    def get(self, request):
+        qs = Coupon.objects.select_related('user').all()[:500]
+        return Response({'results': [_coupon_row(c) for c in qs]})
+
+    def post(self, request):
+        """Create one coupon (custom code) or `count` random single-use prize codes."""
+        from django.contrib.auth import get_user_model
+        from django.utils.dateparse import parse_datetime, parse_date
+        from django.utils import timezone as _tz
+        from . import coupons as _coupons
+        d = request.data
+        kind = d.get('kind') if d.get('kind') in ('percent', 'amount') else 'percent'
+        try:
+            value = Decimal(str(d.get('value')))
+            min_spend = Decimal(str(d.get('min_spend') or 0))
+        except Exception:
+            return Response({'error': 'Value must be a number.'}, status=400)
+        if value <= 0 or (kind == 'percent' and value > 100):
+            return Response({'error': 'Percent must be 1-100; amount must be above 0.'}, status=400)
+        expires = None
+        if d.get('expires_at'):
+            dt = parse_datetime(str(d['expires_at']))
+            if dt is None:
+                day = parse_date(str(d['expires_at']))
+                if day is None:
+                    return Response({'error': 'Bad expiry date.'}, status=400)
+                import datetime as _dt
+                dt = _dt.datetime.combine(day, _dt.time(23, 59, 59))
+            expires = _tz.make_aware(dt) if _tz.is_naive(dt) else dt
+        customer = None
+        if d.get('customer'):
+            U = get_user_model()
+            key = str(d['customer']).strip()
+            customer = (U.objects.filter(username__iexact=key).first() or U.objects.filter(email__iexact=key).first())
+            if customer is None:
+                return Response({'error': f'No customer found for "{key}".'}, status=400)
+        count = max(1, min(int(d.get('count') or 1), 200))
+        max_uses = d.get('max_uses')
+        max_uses = int(max_uses) if str(max_uses or '').strip() else None
+        custom = _coupons.normalise(d.get('code'))
+        if custom and count > 1:
+            return Response({'error': 'Leave the code blank to generate several.'}, status=400)
+        if custom and Coupon.objects.filter(code=custom).exists():
+            return Response({'error': f'{custom} already exists.'}, status=400)
+        if count > 1 and max_uses is None:
+            max_uses = 1  # prize batch = single-use codes
+        made = []
+        for _ in range(count):
+            made.append(Coupon.objects.create(
+                code=custom or _coupons.unique_code(), description=(d.get('description') or '')[:200], kind=kind,
+                value=value, min_spend=min_spend, max_uses=max_uses,
+                per_customer=int(d.get('per_customer') or 1), user=customer, expires_at=expires,
+                created_by=request.user))
+        return Response({'results': [_coupon_row(c) for c in made]}, status=201)
+
+
+class AdminCouponActionView(APIView):
+    permission_classes = [IsAdminUser]
+
+    def post(self, request, pk):
+        c = get_object_or_404(Coupon, pk=pk)
+        action = request.data.get('action')
+        if action == 'toggle':
+            c.active = not c.active
+            c.save(update_fields=['active'])
+        elif action == 'delete':
+            if c.uses_count:
+                return Response({'error': 'Already used -- deactivate it instead.'}, status=400)
+            c.delete()
+            return Response({'deleted': True})
+        else:
+            return Response({'error': 'Unknown action'}, status=400)
+        return Response(_coupon_row(c))
