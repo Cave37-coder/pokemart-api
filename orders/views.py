@@ -2660,3 +2660,154 @@ class AdminPosCardSearchView(APIView):
             'type': p.card_subtypes if kind == 'sealed' else '',
             'price': float(p.price or 0), 'stock': p.stock, 'image_url': p.image_url or '',
         } for p in rows], 'total': total, 'page': page, 'pages': pages, 'page_size': self.PAGE_SIZE, 'facets': facets})
+
+
+# =============================================================================
+# LIVE PULL SHEET (2026-12-07) -- on-screen replacement for the printed pull sheet
+# =============================================================================
+PULL_STATUSES = ['pending', 'pending_eft', 'printed', 'packed']
+
+
+def _order_is_paid(order):
+    """True when the customer has actually paid (so a refund must go back as store credit)."""
+    m = order.payment_method
+    if m == 'payfast':
+        return order.status != 'awaiting_payment'
+    if m == 'eft':
+        return bool(order.eft_confirmed)
+    if m == 'credit':
+        return True
+    return bool(order.cash_confirmed)  # coc
+
+
+def _pull_line(i, box_map, p):
+    cs = p.card_set if p else None
+    return {
+        'id': i.id,
+        'name': (p.name if p else i.product_name) or i.product_sku or 'Unknown card',
+        'set_name': cs.name if cs else '',
+        'set_code': cs.code if cs else '',
+        'era': (cs.era.name if cs and cs.era else ''),
+        'card_number': str(p.card_number or '') if p else '',
+        'variant': (p.variant_override or 'N') if p else '',
+        'supertype': p.supertype if p else '',
+        'image_url': (p.image_url or '') if p else '',
+        'quantity': i.quantity,
+        'price': str(i.price_at_purchase),
+        'box': box_map.get(p.pk, '') if p else '',
+        'pull_status': i.pull_status,
+        'pull_note': i.pull_note,
+        'refunded_amount': str(i.refunded_amount),
+    }
+
+
+def _pull_sheet_data(order):
+    from .box_locations import box_locations
+    items = list(order.items.select_related('product', 'product__card_set', 'product__card_set__era')
+                 .order_by('product__card_set__era__code', 'product__card_set__name',
+                           'product__card_number', 'product_name', 'id'))
+    prods = {i.id: i.product for i in items}
+    pids = [p.pk for p in prods.values() if p]
+    box_map = box_locations(pids, ('order', order.id))
+    lines = [_pull_line(i, box_map, prods[i.id]) for i in items]
+    done = sum(1 for l in lines if l['pull_status'] != 'pending')
+    return {
+        'order_id': order.id,
+        'customer': order.user.get_full_name() or order.user.username,
+        'status': order.status,
+        'status_label': order.get_status_display(),
+        'payment_method': order.payment_method,
+        'paid': _order_is_paid(order),
+        'delivery_method': order.delivery_method,
+        'total_price': str(order.total_price),
+        'customer_note': order.customer_note,
+        'internal_note': order.internal_note,
+        'lines': lines,
+        'done': done,
+        'total': len(lines),
+    }
+
+
+class AdminPullSheetListView(APIView):
+    """Orders waiting to be pulled/packed, with progress."""
+    permission_classes = [IsAdminUser]
+
+    def get(self, request):
+        orders = (Order.objects.filter(status__in=PULL_STATUSES)
+                  .select_related('user').prefetch_related('items').order_by('created_at'))
+        out = []
+        for o in orders:
+            its = list(o.items.all())
+            out.append({
+                'order_id': o.id, 'customer': o.user.get_full_name() or o.user.username,
+                'status': o.status, 'status_label': o.get_status_display(),
+                'created_at': o.created_at.isoformat(), 'lines': len(its),
+                'done': sum(1 for i in its if i.pull_status != 'pending'),
+                'missing': sum(1 for i in its if i.pull_status in ('missing', 'refunded')),
+            })
+        return Response({'orders': out})
+
+
+class AdminPullSheetView(APIView):
+    permission_classes = [IsAdminUser]
+
+    def get(self, request, order_id):
+        order = get_object_or_404(Order.objects.select_related('user'), pk=order_id)
+        return Response(_pull_sheet_data(order))
+
+    def post(self, request, order_id):
+        """body: {item_id, action: pulled|pending|missing|refund|pull_all, note?}"""
+        from store_credit import services as credit
+        action = request.data.get('action')
+        note = (request.data.get('note') or '')[:300]
+        try:
+            with transaction.atomic():
+                order = Order.objects.select_for_update().get(pk=order_id)
+                if action == 'pull_all':
+                    order.items.filter(pull_status='pending').update(pull_status='pulled')
+                else:
+                    item = get_object_or_404(OrderItem.objects.select_for_update(of=('self',)),
+                                             pk=request.data.get('item_id'), order=order)
+                    if action in ('pulled', 'pending'):
+                        if item.pull_status == 'refunded':
+                            return Response({'error': 'Already refunded -- cannot undo here.'}, status=400)
+                        item.pull_status = action
+                        item.save(update_fields=['pull_status'])
+                    elif action == 'missing':
+                        if item.pull_status == 'refunded':
+                            return Response({'error': 'Already refunded.'}, status=400)
+                        if item.pull_status != 'missing' and item.product_id:
+                            PokemonProduct.objects.filter(pk=item.product_id).update(stock=0)
+                        item.pull_status = 'missing'
+                        item.pull_note = note or item.pull_note
+                        item.save(update_fields=['pull_status', 'pull_note'])
+                    elif action == 'refund':
+                        if item.pull_status == 'refunded':
+                            return Response({'error': 'Already refunded.'}, status=400)
+                        value = (item.price_at_purchase or Decimal('0')) * item.quantity
+                        if item.pull_status != 'missing' and item.product_id:
+                            PokemonProduct.objects.filter(pk=item.product_id).update(stock=0)
+                        paid = _order_is_paid(order)
+                        order.total_price = max((order.total_price or Decimal('0')) - value, Decimal('0'))
+                        order.internal_note = (order.internal_note + '\n' if order.internal_note else '') + \
+                            f'Missing card refunded: {item.quantity}x {item.product_name or item.product_sku} (R{value})'
+                        order.save(update_fields=['total_price', 'internal_note'])
+                        if paid:
+                            credit.adjust(order.user_id, value,
+                                          note=f'Order #{order.id} missing card refund: {item.product_name or item.product_sku}',
+                                          created_by=request.user)
+                        elif order.store_credit_applied and order.store_credit_applied > order.total_price:
+                            used = credit.set_order_credit(order, order.total_price)
+                            Order.objects.filter(pk=order.pk).update(store_credit_applied=used)
+                        item.pull_status = 'refunded'
+                        item.refunded_amount = value
+                        item.pull_note = note or item.pull_note
+                        item.save(update_fields=['pull_status', 'refunded_amount', 'pull_note'])
+                    else:
+                        return Response({'error': 'Unknown action'}, status=400)
+        except Exception as e:  # StoreCreditError etc.
+            return Response({'error': str(e)}, status=400)
+        order = Order.objects.select_related('user').get(pk=order_id)
+        data = _pull_sheet_data(order)
+        data['refund_credited'] = bool(action == 'refund' and data['paid'])
+        return Response(data)

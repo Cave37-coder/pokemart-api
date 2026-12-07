@@ -353,6 +353,12 @@ class OrderItem(models.Model):
     # products/costing.py. None = no costed stock existed. Profit = price - unit_cost.
     unit_cost = models.DecimalField(max_digits=10, decimal_places=4, null=True, blank=True, editable=False)
 
+    # Live Pull Sheet (2026-12-07): per-line pull state, ticked on screen instead of on paper.
+    PULL_CHOICES = [("pending", "To pull"), ("pulled", "Pulled"), ("missing", "Missing"), ("refunded", "Refunded")]
+    pull_status = models.CharField(max_length=10, choices=PULL_CHOICES, default="pending")
+    pull_note = models.CharField(max_length=300, blank=True)
+    refunded_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
+
     def __str__(self):
         name = self.product_name or (self.product.name if self.product else "Deleted product")
         return f"{self.quantity}x {name}"
