@@ -2239,6 +2239,7 @@ def _build_invoice_html(order, show_controls=True):
         sku_lookup = {p.sku: p for p in found}
 
     rows = ''
+    refund_total = 0.0
     for i, item in enumerate(items, 1):
         p = item.product or sku_lookup.get(item.product_sku)
         if p is not None:
@@ -2256,6 +2257,25 @@ def _build_invoice_html(order, show_controls=True):
                 var = var_base
         else:
             num = '--'; var = '?'; set_name = '-'; set_code = ''; rarity = ''; name = item.product_name or item.product_sku or 'Unknown card'
+        # Live Pull Sheet: copies we could not supply and refunded are struck off the invoice.
+        ref_qty = 0
+        if item.pull_status == 'refunded' and item.refunded_amount and item.price_at_purchase:
+            ref_qty = min(item.quantity, int(round(float(item.refunded_amount) / float(item.price_at_purchase))))
+        item._supplied = item.quantity - ref_qty
+        if ref_qty:
+            refund_total += float(item.refunded_amount)
+            qty_cell = (f'<span style="text-decoration:line-through;color:#999">{item.quantity}</span> {item._supplied}'
+                        if item._supplied else f'<span style="text-decoration:line-through;color:#999">{item.quantity}</span> 0')
+            rows += f'''<tr style="border-bottom:1px solid #eee;background:#fff5f5">
+            <td style="padding:1px 5px;font-size:9px">{i}</td>
+            <td style="padding:1px 5px;font-size:9px"><strong>{set_code}</strong></td>
+            <td style="padding:1px 5px;font-size:9px">#{num}</td>
+            <td style="padding:1px 5px;font-size:9px" colspan="3">{name} &mdash; <em style="color:#c62828">{ref_qty} not available, refunded</em></td>
+            <td style="padding:1px 5px;font-size:9px;text-align:center">{qty_cell}</td>
+            <td style="padding:1px 5px;font-size:9px;text-align:right">R {item.price_at_purchase:.2f}</td>
+            <td style="padding:1px 5px;font-size:9px;text-align:right;white-space:nowrap">R {float(item.price_at_purchase) * item._supplied:.2f}</td>
+        </tr>'''
+            continue
         rows += f'''<tr style="border-bottom:1px solid #eee">
             <td style="padding:1px 5px;font-size:9px">{i}</td>
             <td style="padding:1px 5px;font-size:9px;white-space:nowrap" title="{set_name}"><strong>{set_code}</strong></td>
@@ -2268,11 +2288,16 @@ def _build_invoice_html(order, show_controls=True):
             <td style="padding:1px 5px;font-size:9px;text-align:right;white-space:nowrap">R {float(item.price_at_purchase) * item.quantity:.2f}</td>
         </tr>'''
 
-    subtotal = sum(float(item.price_at_purchase) * item.quantity for item in items)
+    subtotal = sum(float(item.price_at_purchase) * getattr(item, '_supplied', item.quantity) for item in items)
     shipping = float(order.shipping_cost or 0)
     discount_amount = float(order.discount_amount or 0)
     total = subtotal - discount_amount + shipping
-    item_count = sum(i.quantity for i in items)
+    item_count = sum(getattr(i, '_supplied', i.quantity) for i in items)
+    refund_row = ''
+    if refund_total:
+        _msg = 'Refunded to your store credit' if _order_is_paid(order) else 'Missing cards removed from your order'
+        refund_row = (f'<tr><td style="padding:2px 8px;color:#c62828">{_msg}</td>'
+                      f'<td style="padding:2px 8px;text-align:right;color:#c62828">R {refund_total:.2f}</td></tr>')
     invoice_date = order.created_at.strftime('%d-%m-%Y')
     invoice_num = f'INV {order.id:08d}'
     customer_name = f"{order.user.first_name} {order.user.last_name}".strip() or order.user.username
@@ -2352,6 +2377,7 @@ def _build_invoice_html(order, show_controls=True):
     {f'<tr><td style="padding:2px 8px;color:#2e7d32">Community discount ({order.discount_percent:.0f}%)</td><td style="padding:2px 8px;text-align:right;color:#2e7d32">-R {discount_amount:.2f}</td></tr>' if discount_amount else ''}
     {f'<tr><td style="padding:2px 8px;color:#555">Shipping</td><td style="padding:2px 8px;text-align:right">R {shipping:.2f}</td></tr>' if shipping else ''}
     <tr style="font-weight:bold;font-size:14px;border-top:2px solid #ff6b35"><td style="padding:5px 8px">TOTAL</td><td style="padding:5px 8px;text-align:right;color:#ff6b35">R {total:.2f}</td></tr>
+    {refund_row}
     {f'<tr><td style="padding:2px 8px;color:#2e7d32">Paid with store credit</td><td style="padding:2px 8px;text-align:right;color:#2e7d32">-R {float(order.store_credit_applied):.2f}</td></tr><tr style="font-weight:bold"><td style="padding:3px 8px">AMOUNT DUE</td><td style="padding:3px 8px;text-align:right">R {max(total - float(order.store_credit_applied), 0):.2f}</td></tr>' if order.store_credit_applied else ''}
   </table>
 </div>
