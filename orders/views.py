@@ -2812,6 +2812,14 @@ class AdminPullSheetView(APIView):
                 order = Order.objects.select_for_update().get(pk=order_id)
                 if action == 'pull_all':
                     order.items.filter(pull_status='pending').update(pull_status='pulled', pulled_qty=F('quantity'))
+                elif action == 'mark_packed':
+                    if order.items.filter(pull_status__in=['pending', 'missing']).exists():
+                        return Response({'error': 'Some lines are still to pull or missing (refund or find them first).'}, status=400)
+                    if order.status in ('pending', 'pending_eft', 'printed'):
+                        order._tracking_note = 'Packed (live pull sheet).'
+                        order._tracking_created_by = request.user
+                        order.status = 'packed'
+                        order.save()
                 else:
                     item = get_object_or_404(OrderItem.objects.select_for_update(of=('self',)),
                                              pk=request.data.get('item_id'), order=order)
