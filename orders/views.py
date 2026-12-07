@@ -2696,6 +2696,7 @@ def _pull_line(i, box_map, p):
         'price': str(i.price_at_purchase),
         'box': box_map.get(p.pk, '') if p else '',
         'pull_status': i.pull_status,
+        'pulled_qty': i.pulled_qty,
         'pull_note': i.pull_note,
         'refunded_amount': str(i.refunded_amount),
     }
@@ -2764,7 +2765,7 @@ class AdminPullSheetView(APIView):
             with transaction.atomic():
                 order = Order.objects.select_for_update().get(pk=order_id)
                 if action == 'pull_all':
-                    order.items.filter(pull_status='pending').update(pull_status='pulled')
+                    order.items.filter(pull_status='pending').update(pull_status='pulled', pulled_qty=F('quantity'))
                 else:
                     item = get_object_or_404(OrderItem.objects.select_for_update(of=('self',)),
                                              pk=request.data.get('item_id'), order=order)
@@ -2772,7 +2773,21 @@ class AdminPullSheetView(APIView):
                         if item.pull_status == 'refunded':
                             return Response({'error': 'Already refunded -- cannot undo here.'}, status=400)
                         item.pull_status = action
-                        item.save(update_fields=['pull_status'])
+                        if action == 'pulled':
+                            item.pulled_qty = item.quantity
+                        elif item.pull_status == 'pending' and request.data.get('reset', True):
+                            item.pulled_qty = 0
+                        item.save(update_fields=['pull_status', 'pulled_qty'])
+                    elif action == 'count':
+                        if item.pull_status in ('refunded', 'missing'):
+                            return Response({'error': 'Line is already missing/refunded.'}, status=400)
+                        try:
+                            n = int(request.data.get('qty'))
+                        except (TypeError, ValueError):
+                            return Response({'error': 'Bad count'}, status=400)
+                        item.pulled_qty = max(0, min(n, item.quantity))
+                        item.pull_status = 'pulled' if item.pulled_qty >= item.quantity else 'pending'
+                        item.save(update_fields=['pull_status', 'pulled_qty'])
                     elif action == 'missing':
                         if item.pull_status == 'refunded':
                             return Response({'error': 'Already refunded.'}, status=400)
@@ -2784,13 +2799,14 @@ class AdminPullSheetView(APIView):
                     elif action == 'refund':
                         if item.pull_status == 'refunded':
                             return Response({'error': 'Already refunded.'}, status=400)
-                        value = (item.price_at_purchase or Decimal('0')) * item.quantity
+                        short = max(item.quantity - item.pulled_qty, 1)
+                        value = (item.price_at_purchase or Decimal('0')) * short
                         if item.pull_status != 'missing' and item.product_id:
                             PokemonProduct.objects.filter(pk=item.product_id).update(stock=0)
                         paid = _order_is_paid(order)
                         order.total_price = max((order.total_price or Decimal('0')) - value, Decimal('0'))
                         order.internal_note = (order.internal_note + '\n' if order.internal_note else '') + \
-                            f'Missing card refunded: {item.quantity}x {item.product_name or item.product_sku} (R{value})'
+                            f'Missing card refunded: {short}x {item.product_name or item.product_sku} (R{value})'
                         order.save(update_fields=['total_price', 'internal_note'])
                         if paid:
                             credit.adjust(order.user_id, value,

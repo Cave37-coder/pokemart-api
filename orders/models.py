@@ -357,6 +357,7 @@ class OrderItem(models.Model):
     PULL_CHOICES = [("pending", "To pull"), ("pulled", "Pulled"), ("missing", "Missing"), ("refunded", "Refunded")]
     pull_status = models.CharField(max_length=10, choices=PULL_CHOICES, default="pending")
     pull_note = models.CharField(max_length=300, blank=True)
+    pulled_qty = models.PositiveIntegerField(default=0)  # how many copies actually counted out
     refunded_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
 
     def __str__(self):
