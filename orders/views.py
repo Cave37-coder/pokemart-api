@@ -2965,7 +2965,17 @@ class AdminCouponView(APIView):
                 value=value, min_spend=min_spend, max_uses=max_uses,
                 per_customer=int(d.get('per_customer') or 1), user=customer, expires_at=expires,
                 created_by=request.user))
-        return Response({'results': [_coupon_row(c) for c in made]}, status=201)
+        email_result = ''
+        if str(d.get('send_email')).lower() in ('true', '1') or d.get('send_email') is True:
+            to, nm = (customer.email, (customer.first_name or customer.username)) if customer else (str(d.get('email_to') or '').strip(), str(d.get('email_name') or '').strip())
+            if not to:
+                email_result = 'Coupon created, but no email sent: pick a customer or type an email address.'
+            elif len(made) != 1:
+                email_result = 'Coupon batch created. Emails are sent for single coupons only.'
+            else:
+                err = _coupons.send_coupon_email(made[0], to, nm, d.get('note') or '')
+                email_result = f'Email sent to {to}.' if not err else f'Coupon created, but the email failed: {err}'
+        return Response({'results': [_coupon_row(c) for c in made], 'email': email_result}, status=201)
 
 
 class AdminCouponActionView(APIView):
@@ -2977,6 +2987,16 @@ class AdminCouponActionView(APIView):
         if action == 'toggle':
             c.active = not c.active
             c.save(update_fields=['active'])
+        elif action == 'email':
+            from . import coupons as _coupons
+            to = (c.user.email if c.user_id else '') or str(request.data.get('email_to') or '').strip()
+            if not to:
+                return Response({'error': 'No email address: this coupon has no customer. Type one in.'}, status=400)
+            nm = (c.user.first_name or c.user.username) if c.user_id else str(request.data.get('email_name') or '').strip()
+            err = _coupons.send_coupon_email(c, to, nm, request.data.get('note') or '')
+            if err:
+                return Response({'error': f'Email failed: {err}'}, status=400)
+            return Response({**_coupon_row(c), 'email': f'Email sent to {to}.'})
         elif action == 'delete':
             if c.uses_count:
                 return Response({'error': 'Already used -- deactivate it instead.'}, status=400)
