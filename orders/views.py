@@ -311,7 +311,7 @@ class CheckoutView(APIView):
         # keeps showing what was actually charged even if the rate or the
         # customer's opt-in status changes later.
         discount_percent = community_discount_percent(request.user)
-        from .sales import is_on_sale as _on_sale, effective_price as _eff_price
+        from .sales import is_on_sale as _on_sale, effective_price as _eff_price, sale_info as _sale_info
         eligible_subtotal = sum((i.subtotal for i in items if not _on_sale(i.product)), Decimal('0.00'))
         discount_amount = (
             (eligible_subtotal * discount_percent / Decimal('100')).quantize(Decimal('0.01'))
@@ -396,6 +396,8 @@ class CheckoutView(APIView):
                 quantity=item.quantity,
                 price_at_purchase=_eff_price(item.product),
                 was_on_sale=_on_sale(item.product),
+                regular_price=(item.product.price if _on_sale(item.product) else None),
+                sale_percent=_sale_info(item.product)[0],
             )
             item.product.stock -= item.quantity
             item.product.save()
@@ -2261,6 +2263,7 @@ def _build_invoice_html(order, show_controls=True):
 
     rows = ''
     refund_total = 0.0
+    sale_savings = 0.0
     for i, item in enumerate(items, 1):
         p = item.product or sku_lookup.get(item.product_sku)
         if p is not None:
@@ -2297,15 +2300,22 @@ def _build_invoice_html(order, show_controls=True):
             <td style="padding:1px 5px;font-size:9px;text-align:right;white-space:nowrap">R {float(item.price_at_purchase) * item._supplied:.2f}</td>
         </tr>'''
             continue
+        sale_tag, unit_cell = '', f'R {item.price_at_purchase:.2f}'
+        if item.regular_price and item.sale_percent:
+            sale_tag = (f' <span style="background:#dc2626;color:#fff;font-weight:700;font-size:8px;border-radius:3px;'
+                        f'padding:0 4px">SALE -{item.sale_percent.normalize():f}%</span>')
+            unit_cell = (f'<span style="text-decoration:line-through;color:#999">R {item.regular_price:.2f}</span> '
+                         f'<strong style="color:#2e7d32">R {item.price_at_purchase:.2f}</strong>')
+            sale_savings += float(item.regular_price - item.price_at_purchase) * getattr(item, '_supplied', item.quantity)
         rows += f'''<tr style="border-bottom:1px solid #eee">
             <td style="padding:1px 5px;font-size:9px">{i}</td>
             <td style="padding:1px 5px;font-size:9px;white-space:nowrap" title="{set_name}"><strong>{set_code}</strong></td>
             <td style="padding:1px 5px;font-size:9px;white-space:nowrap">#{num}</td>
-            <td style="padding:1px 5px;font-size:9px">{name}</td>
+            <td style="padding:1px 5px;font-size:9px">{name}{sale_tag}</td>
             <td style="padding:1px 5px;font-size:9px;white-space:nowrap">{rarity}</td>
             <td style="padding:1px 5px;font-size:9px;white-space:nowrap">{var}</td>
             <td style="padding:1px 5px;font-size:9px;text-align:center">{item.quantity}</td>
-            <td style="padding:1px 5px;font-size:9px;text-align:right;white-space:nowrap">R {item.price_at_purchase:.2f}</td>
+            <td style="padding:1px 5px;font-size:9px;text-align:right;white-space:nowrap">{unit_cell}</td>
             <td style="padding:1px 5px;font-size:9px;text-align:right;white-space:nowrap">R {float(item.price_at_purchase) * item.quantity:.2f}</td>
         </tr>'''
 
@@ -2315,6 +2325,10 @@ def _build_invoice_html(order, show_controls=True):
     coupon_amt = float(order.coupon_amount or 0)
     total = subtotal - discount_amount - coupon_amt + shipping
     item_count = sum(getattr(i, '_supplied', i.quantity) for i in items)
+    sale_row = ''
+    if sale_savings > 0.004:
+        sale_row = (f'<tr><td style="padding:2px 8px;color:#dc2626;font-weight:700">🔥 You saved with our sale prices</td>'
+                    f'<td style="padding:2px 8px;text-align:right;color:#dc2626;font-weight:700">R {sale_savings:.2f}</td></tr>')
     refund_row = ''
     if refund_total:
         _msg = 'Refunded to your store credit' if _order_is_paid(order) else 'Missing cards removed from your order'
@@ -2397,6 +2411,7 @@ def _build_invoice_html(order, show_controls=True):
   <table style="width:260px">
     <tr><td style="padding:2px 8px;color:#555">Subtotal ({item_count} items)</td><td style="padding:2px 8px;text-align:right">R {subtotal:.2f}</td></tr>
     {f'<tr><td style="padding:2px 8px;color:#2e7d32">Community discount ({order.discount_percent:.0f}%)</td><td style="padding:2px 8px;text-align:right;color:#2e7d32">-R {discount_amount:.2f}</td></tr>' if discount_amount else ''}
+    {sale_row}
     {f'<tr><td style="padding:2px 8px;color:#2e7d32">Coupon {order.coupon_code}</td><td style="padding:2px 8px;text-align:right;color:#2e7d32">-R {coupon_amt:.2f}</td></tr>' if coupon_amt else ''}
     {f'<tr><td style="padding:2px 8px;color:#555">Shipping</td><td style="padding:2px 8px;text-align:right">R {shipping:.2f}</td></tr>' if shipping else ''}
     <tr style="font-weight:bold;font-size:14px;border-top:2px solid #ff6b35"><td style="padding:5px 8px">TOTAL</td><td style="padding:5px 8px;text-align:right;color:#ff6b35">R {total:.2f}</td></tr>

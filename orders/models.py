@@ -391,6 +391,9 @@ class OrderItem(models.Model):
     pull_note = models.CharField(max_length=300, blank=True)
     pulled_qty = models.PositiveIntegerField(default=0)  # how many copies actually counted out
     was_on_sale = models.BooleanField(default=False)  # sale event price was charged (Bulk Bucks exclusion option)
+    # Snapshot of the regular price + sale % at purchase, so invoices can say "was R4.30, -90%". Null = not on sale.
+    regular_price = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    sale_percent = models.DecimalField(max_digits=5, decimal_places=2, null=True, blank=True)
     refunded_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
 
     def __str__(self):
