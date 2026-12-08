@@ -1,5 +1,5 @@
 from django.urls import path
-from . import views
+from . import views, loyalty_views
 urlpatterns = [
     path("cart/", views.CartView.as_view(), name="cart"),
     path("cart/add/", views.CartAddView.as_view(), name="cart-add"),
@@ -49,6 +49,11 @@ urlpatterns = [
     path("sales/active/", views.ActiveSalesView.as_view(), name="sales-active"),
     path("orders/admin/sales/", views.AdminSaleView.as_view(), name="admin-sales"),
     path("orders/admin/sales/<int:pk>/", views.AdminSaleActionView.as_view(), name="admin-sale-action"),
+    path("loyalty/", loyalty_views.LoyaltyView.as_view(), name="loyalty"),
+    path("loyalty/redeem/", loyalty_views.LoyaltyRedeemView.as_view(), name="loyalty-redeem"),
+    path("orders/admin/loyalty/settings/", loyalty_views.AdminLoyaltySettingsView.as_view(), name="admin-loyalty-settings"),
+    path("orders/admin/loyalty/lookup/", loyalty_views.AdminLoyaltyLookupView.as_view(), name="admin-loyalty-lookup"),
+    path("orders/admin/loyalty/adjust/", loyalty_views.AdminLoyaltyAdjustView.as_view(), name="admin-loyalty-adjust"),
     path("print/order/<int:order_id>/", views.print_order, name="print-order"),
     path("print/invoice/<int:order_id>/", views.print_invoice, name="print-invoice"),
     path("print/label/<int:order_id>/", views.print_shipping_label, name="print-label"),

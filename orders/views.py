@@ -395,6 +395,7 @@ class CheckoutView(APIView):
                 product_sku=item.product.csv_sku or '',
                 quantity=item.quantity,
                 price_at_purchase=_eff_price(item.product),
+                was_on_sale=_on_sale(item.product),
             )
             item.product.stock -= item.quantity
             item.product.save()

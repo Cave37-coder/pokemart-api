@@ -293,9 +293,11 @@ class Order(models.Model):
         """
         restore_stock = False
         redecrement_stock = False
+        _old_status = None
 
         if self.pk:
             old_status = Order.objects.filter(pk=self.pk).values_list('status', flat=True).first()
+            _old_status = old_status
             if old_status is not None and old_status != self.status:
                 if self.status == 'cancelled' and old_status != 'cancelled':
                     restore_stock = True
@@ -303,6 +305,19 @@ class Order(models.Model):
                     redecrement_stock = True
 
         super().save(*args, **kwargs)
+
+        # Bulk Bucks (2026-12-08): earned when the order is handed over (Deposited / Complete); taken back if it is
+        # cancelled afterwards. Never allowed to break saving the order.
+        if _old_status is not None and _old_status != self.status:
+            try:
+                from . import loyalty
+                if self.status in loyalty.EARN_STATUSES and _old_status not in loyalty.EARN_STATUSES:
+                    loyalty.award_for_order(self)
+                elif self.status == 'cancelled':
+                    loyalty.reverse_for_order(self)
+            except Exception:
+                import logging
+                logging.getLogger(__name__).exception('Bulk Bucks hook failed for order %s', self.pk)
 
         if restore_stock:
             self._adjust_stock(direction=1)
@@ -375,6 +390,7 @@ class OrderItem(models.Model):
     pull_status = models.CharField(max_length=10, choices=PULL_CHOICES, default="pending")
     pull_note = models.CharField(max_length=300, blank=True)
     pulled_qty = models.PositiveIntegerField(default=0)  # how many copies actually counted out
+    was_on_sale = models.BooleanField(default=False)  # sale event price was charged (Bulk Bucks exclusion option)
     refunded_amount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
 
     def __str__(self):
@@ -1562,3 +1578,40 @@ def _sale_changed(sender, **kwargs):
 def _sale_m2m_changed(sender, **kwargs):
     from .sales import clear_cache
     clear_cache()
+
+
+# =============================================================================
+# BULK BUCKS (2026-12-08) -- loyalty points. Earned on handed-over orders, redeemed as store credit.
+# =============================================================================
+class LoyaltySettings(models.Model):
+    """Single row (pk=1). Edited from Staff -> Bulk Bucks."""
+    enabled = models.BooleanField(default=True)
+    rand_per_buck = models.DecimalField(max_digits=8, decimal_places=2, default=Decimal("10.00"), help_text="Spend this many Rand to earn 1 Buck.")
+    redeem_bucks = models.PositiveIntegerField(default=100, help_text="Bucks needed per redemption step.")
+    redeem_credit = models.DecimalField(max_digits=8, decimal_places=2, default=Decimal("10.00"), help_text="Store credit given per step.")
+    expiry_months = models.PositiveIntegerField(default=12, help_text="Months until earned Bucks expire (0 = never).")
+    # Exclusions -- built in but all OFF for now (Michael, 2026-12-08).
+    exclude_sale_items = models.BooleanField(default=False)
+    exclude_credit_portion = models.BooleanField(default=False)
+    exclude_no_credit_cards = models.BooleanField(default=False)
+    updated_at = models.DateTimeField(auto_now=True)
+
+
+class LoyaltyTransaction(models.Model):
+    KIND_CHOICES = [("earn", "Earned"), ("redeem", "Redeemed"), ("expire", "Expired"), ("reversal", "Order cancelled"), ("adjust", "Adjustment")]
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="loyalty_transactions")
+    kind = models.CharField(max_length=10, choices=KIND_CHOICES)
+    points = models.IntegerField(help_text="+ earned / - spent.")
+    remaining = models.PositiveIntegerField(default=0, help_text="Earned/adjusted rows: Bucks still unspent (FIFO).")
+    expires_at = models.DateTimeField(null=True, blank=True)
+    order = models.ForeignKey(Order, null=True, blank=True, on_delete=models.SET_NULL, related_name="loyalty_transactions")
+    note = models.CharField(max_length=200, blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at", "-id"]
+        constraints = [
+            models.UniqueConstraint(fields=["order"], condition=models.Q(kind="earn"), name="one_earn_per_order"),
+        ]
