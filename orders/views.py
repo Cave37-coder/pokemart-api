@@ -912,7 +912,7 @@ class OrderDeliveryUpdateView(APIView):
 
 def _buy_invoice_qs():
     return BuyOrder.objects.select_related('user').prefetch_related(
-        Prefetch('items', queryset=BuyOrderItem.objects.select_related('product', 'accessory').prefetch_related('sorts__product'))
+        Prefetch('items', queryset=BuyOrderItem.objects.select_related('product', 'accessory', 'stock_product').prefetch_related('sorts__product'))
     )
 
 
