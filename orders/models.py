@@ -1618,3 +1618,98 @@ class LoyaltyTransaction(models.Model):
         constraints = [
             models.UniqueConstraint(fields=["order"], condition=models.Q(kind="earn"), name="one_earn_per_order"),
         ]
+
+
+# =============================================================================
+# AUCTIONS (2026-12-08) -- timed auctions with proxy (max) bidding, reserve, buy-it-now, anti-sniping and a
+# pay-within-12-hours rule with second-chance offers. Logic lives in orders/auctions.py.
+# =============================================================================
+class Auction(models.Model):
+    STATUS_CHOICES = [
+        ("draft", "Draft"), ("live", "Live"), ("closed_reserve", "Ended - reserve not met"),
+        ("awaiting_payment", "Awaiting payment"), ("sold", "Sold"), ("unsold", "Unsold"), ("cancelled", "Cancelled"),
+    ]
+
+    title = models.CharField(max_length=200)
+    description = models.TextField(blank=True)
+    product = models.ForeignKey(PokemonProduct, null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
+                                help_text="Optional site card: 1 copy is held off the shop while the auction is live.")
+    stock_held = models.BooleanField(default=False)
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default="draft")
+    start_price = models.DecimalField(max_digits=10, decimal_places=2)
+    bid_step = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("5.00"))
+    reserve_price = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    buy_now_price = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    current_price = models.DecimalField(max_digits=10, decimal_places=2, default=Decimal("0.00"))
+    high_bidder = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    bid_count = models.PositiveIntegerField(default=0)
+    starts_at = models.DateTimeField()
+    ends_at = models.DateTimeField()
+    anti_snipe_minutes = models.PositiveIntegerField(default=3)
+    payment_hours = models.PositiveIntegerField(default=12)
+    winner = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    winning_price = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+    closed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ["-ends_at"]
+
+    def __str__(self):
+        return f"#{self.pk} {self.title} [{self.status}]"
+
+
+class AuctionMedia(models.Model):
+    KIND_CHOICES = [("front", "Card front"), ("back", "Card back"), ("photo", "Extra photo"), ("video", "Video")]
+    auction = models.ForeignKey(Auction, on_delete=models.CASCADE, related_name="media")
+    kind = models.CharField(max_length=10, choices=KIND_CHOICES)
+    url = models.URLField(max_length=500)  # always an R2 URL (images.pokebulk.co.za)
+    sort = models.PositiveIntegerField(default=0)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["sort", "id"]
+
+
+class AuctionMaxBid(models.Model):
+    """A bidder's secret maximum. The site bids for them in steps up to this (proxy bidding)."""
+    auction = models.ForeignKey(Auction, on_delete=models.CASCADE, related_name="max_bids")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+")
+    max_amount = models.DecimalField(max_digits=10, decimal_places=2)
+    updated_at = models.DateTimeField(auto_now=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["auction", "user"], name="one_max_bid_per_user")]
+
+
+class AuctionBid(models.Model):
+    """The visible bid history."""
+    KIND_CHOICES = [("bid", "Bid"), ("auto", "Auto-bid"), ("buynow", "Buy it now")]
+    auction = models.ForeignKey(Auction, on_delete=models.CASCADE, related_name="bids")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+")
+    amount = models.DecimalField(max_digits=10, decimal_places=2)
+    kind = models.CharField(max_length=8, choices=KIND_CHOICES, default="bid")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-id"]
+
+
+class AuctionOffer(models.Model):
+    """Who currently has to pay. The winner first; if they miss the deadline, the next-highest bidder, and so on."""
+    STATUS_CHOICES = [("offered", "Awaiting payment"), ("paid", "Paid"), ("defaulted", "Did not pay"), ("cancelled", "Cancelled")]
+    auction = models.ForeignKey(Auction, on_delete=models.CASCADE, related_name="offers")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+")
+    amount = models.DecimalField(max_digits=10, decimal_places=2)
+    status = models.CharField(max_length=10, choices=STATUS_CHOICES, default="offered")
+    is_second_chance = models.BooleanField(default=False)
+    offered_at = models.DateTimeField(auto_now_add=True)
+    due_at = models.DateTimeField()
+    reminder_sent = models.BooleanField(default=False)
+    order = models.ForeignKey(Order, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    payment_method = models.CharField(max_length=10, blank=True)
+
+    class Meta:
+        ordering = ["id"]

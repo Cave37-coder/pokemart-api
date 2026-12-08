@@ -1,5 +1,5 @@
 from django.urls import path
-from . import views, loyalty_views
+from . import views, loyalty_views, auction_views
 urlpatterns = [
     path("cart/", views.CartView.as_view(), name="cart"),
     path("cart/add/", views.CartAddView.as_view(), name="cart-add"),
@@ -49,6 +49,15 @@ urlpatterns = [
     path("sales/active/", views.ActiveSalesView.as_view(), name="sales-active"),
     path("orders/admin/sales/", views.AdminSaleView.as_view(), name="admin-sales"),
     path("orders/admin/sales/<int:pk>/", views.AdminSaleActionView.as_view(), name="admin-sale-action"),
+    path("auctions/", auction_views.AuctionListView.as_view(), name="auctions"),
+    path("auctions/<int:pk>/", auction_views.AuctionDetailView.as_view(), name="auction-detail"),
+    path("auctions/<int:pk>/bid/", auction_views.AuctionBidView.as_view(), name="auction-bid"),
+    path("auctions/<int:pk>/buy-now/", auction_views.AuctionBuyNowView.as_view(), name="auction-buy-now"),
+    path("auctions/<int:pk>/pay/", auction_views.AuctionPayView.as_view(), name="auction-pay"),
+    path("orders/admin/auctions/", auction_views.AdminAuctionListView.as_view(), name="admin-auctions"),
+    path("orders/admin/auctions/<int:pk>/", auction_views.AdminAuctionDetailView.as_view(), name="admin-auction"),
+    path("orders/admin/auctions/<int:pk>/media/", auction_views.AdminAuctionMediaView.as_view(), name="admin-auction-media"),
+    path("orders/admin/auctions/<int:pk>/action/", auction_views.AdminAuctionActionView.as_view(), name="admin-auction-action"),
     path("loyalty/", loyalty_views.LoyaltyView.as_view(), name="loyalty"),
     path("loyalty/redeem/", loyalty_views.LoyaltyRedeemView.as_view(), name="loyalty-redeem"),
     path("orders/admin/loyalty/settings/", loyalty_views.AdminLoyaltySettingsView.as_view(), name="admin-loyalty-settings"),

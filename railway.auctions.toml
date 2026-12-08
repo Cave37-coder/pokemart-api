@@ -1,0 +1,9 @@
+# Auction ticker -- separate Railway cron service, every 5 minutes (UTC schedule, irrelevant here).
+# Closes ended auctions, sends the "1 hour left to pay" reminder, and passes unpaid wins to the next bidder.
+[build]
+builder = "nixpacks"
+
+[deploy]
+startCommand = "python manage.py run_auctions"
+cronSchedule = "*/5 * * * *"
+restartPolicyType = "never"
