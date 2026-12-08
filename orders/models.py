@@ -63,6 +63,11 @@ class Cart(models.Model):
         return sum(item.subtotal for item in self.items.all())
 
     @property
+    def eligible_subtotal(self):
+        """Cards NOT on sale -- the community discount and coupons only apply to these (best single discount wins)."""
+        return sum((item.subtotal for item in self.items.all() if not item.on_sale), Decimal("0.00"))
+
+    @property
     def discount_percent(self):
         return community_discount_percent(self.user)
 
@@ -71,7 +76,7 @@ class Cart(models.Model):
         pct = self.discount_percent
         if not pct:
             return Decimal("0.00")
-        return (self.subtotal * pct / Decimal("100")).quantize(Decimal("0.01"))
+        return (self.eligible_subtotal * pct / Decimal("100")).quantize(Decimal("0.01"))
 
     @property
     def total(self):
@@ -96,7 +101,13 @@ class CartItem(models.Model):
     def subtotal(self):
         if self.product is None:
             return Decimal("0")
-        return (self.product.price or 0) * self.quantity
+        from .sales import effective_price
+        return effective_price(self.product) * self.quantity
+
+    @property
+    def on_sale(self):
+        from .sales import is_on_sale
+        return self.product is not None and is_on_sale(self.product)
 
 
 class Order(models.Model):
@@ -1506,3 +1517,48 @@ class CouponRedemption(models.Model):
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="+")
     amount = models.DecimalField(max_digits=10, decimal_places=2, default=0)
     created_at = models.DateTimeField(auto_now_add=True)
+
+
+# =============================================================================
+# SALE EVENTS (2026-12-07) -- % off the whole site, chosen sets, or chosen cards, between two dates.
+# The sale price is worked out live (orders/sales.py); product.price itself is never changed.
+# =============================================================================
+class SaleEvent(models.Model):
+    SCOPE_CHOICES = [("site", "Whole site"), ("sets", "Chosen sets"), ("cards", "Chosen cards / products")]
+
+    name = models.CharField(max_length=120)
+    percent = models.DecimalField(max_digits=5, decimal_places=2, help_text="Percent off, e.g. 10.")
+    scope = models.CharField(max_length=10, choices=SCOPE_CHOICES, default="site")
+    card_sets = models.ManyToManyField("products.CardSet", blank=True, related_name="+")
+    products = models.ManyToManyField(PokemonProduct, blank=True, related_name="+")
+    include_sealed = models.BooleanField(default=True, help_text="Whole-site / set sales also cover sealed products.")
+    include_accessories = models.BooleanField(default=True, help_text="Whole-site / set sales also cover accessories.")
+    starts_at = models.DateTimeField()
+    ends_at = models.DateTimeField()
+    active = models.BooleanField(default=True)
+    banner = models.CharField(max_length=200, blank=True, help_text="Short line for the site banner.")
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-starts_at"]
+
+    def __str__(self):
+        return f"{self.name} ({self.percent}% off, {self.get_scope_display()})"
+
+
+from django.db.models.signals import post_save, m2m_changed  # noqa: E402
+
+
+@receiver(post_save, sender=SaleEvent)
+@receiver(post_delete, sender=SaleEvent)
+def _sale_changed(sender, **kwargs):
+    from .sales import clear_cache
+    clear_cache()
+
+
+@receiver(m2m_changed, sender=SaleEvent.card_sets.through)
+@receiver(m2m_changed, sender=SaleEvent.products.through)
+def _sale_m2m_changed(sender, **kwargs):
+    from .sales import clear_cache
+    clear_cache()

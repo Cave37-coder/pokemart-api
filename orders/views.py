@@ -17,7 +17,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from products.models import PokemonProduct
-from .models import Coupon, Cart, CartItem, Order, OrderItem, OrderTracking, ManualInvoice, ManualInvoiceItem, BuyOrder, BuyOrderItem, BulkSortEntry, community_discount_percent
+from .models import SaleEvent, Coupon, Cart, CartItem, Order, OrderItem, OrderTracking, ManualInvoice, ManualInvoiceItem, BuyOrder, BuyOrderItem, BulkSortEntry, community_discount_percent
 from .banking import EFT_BANKING_DETAILS_HTML
 from .serializers import (
     CartSerializer, CartItemSerializer, OrderSerializer,
@@ -311,8 +311,10 @@ class CheckoutView(APIView):
         # keeps showing what was actually charged even if the rate or the
         # customer's opt-in status changes later.
         discount_percent = community_discount_percent(request.user)
+        from .sales import is_on_sale as _on_sale, effective_price as _eff_price
+        eligible_subtotal = sum((i.subtotal for i in items if not _on_sale(i.product)), Decimal('0.00'))
         discount_amount = (
-            (subtotal * discount_percent / Decimal('100')).quantize(Decimal('0.01'))
+            (eligible_subtotal * discount_percent / Decimal('100')).quantize(Decimal('0.01'))
             if discount_percent else Decimal('0.00')
         )
 
@@ -322,7 +324,7 @@ class CheckoutView(APIView):
         coupon_obj, coupon_amt, coupon_code = None, Decimal('0.00'), ''
         raw_code = request.data.get('coupon_code')
         if raw_code:
-            cq = _coupons.quote(request.user, raw_code, subtotal, discount_amount, lock=True)
+            cq = _coupons.quote(request.user, raw_code, eligible_subtotal, discount_amount, lock=True)
             if not cq['valid']:
                 return Response({'error': cq['error']}, status=status.HTTP_400_BAD_REQUEST)
             if cq['beats_community']:
@@ -392,7 +394,7 @@ class CheckoutView(APIView):
                 product_name=item.product.name,
                 product_sku=item.product.csv_sku or '',
                 quantity=item.quantity,
-                price_at_purchase=item.product.price,
+                price_at_purchase=_eff_price(item.product),
             )
             item.product.stock -= item.quantity
             item.product.save()
@@ -2920,7 +2922,7 @@ class CouponValidateView(APIView):
         from . import coupons as _coupons
         cart, _ = Cart.objects.get_or_create(user=request.user)
         items = [i for i in cart.items.select_related('product').all() if i.product is not None]
-        subtotal = sum((i.subtotal for i in items), Decimal('0.00'))
+        subtotal = sum((i.subtotal for i in items if not i.on_sale), Decimal('0.00'))  # sale items are excluded
         pct = community_discount_percent(request.user)
         community = (subtotal * pct / Decimal('100')).quantize(Decimal('0.01')) if pct else Decimal('0.00')
         q = _coupons.quote(request.user, request.data.get('code'), subtotal, community)
@@ -3038,3 +3040,101 @@ class AdminCouponActionView(APIView):
         else:
             return Response({'error': 'Unknown action'}, status=400)
         return Response(_coupon_row(c))
+
+
+# =============================================================================
+# SALE EVENTS API (2026-12-07)
+# =============================================================================
+class ActiveSalesView(APIView):
+    """Public: the sales running right now (for the site banner)."""
+    permission_classes = []
+
+    def get(self, request):
+        from .sales import active_banners
+        return Response({'sales': active_banners()})
+
+
+def _sale_row(s):
+    from django.utils import timezone as _tz
+    now = _tz.now()
+    state = 'off' if not s.active else ('live' if s.starts_at <= now <= s.ends_at else ('scheduled' if now < s.starts_at else 'ended'))
+    return {
+        'id': s.id, 'name': s.name, 'percent': str(s.percent.normalize()), 'scope': s.scope, 'banner': s.banner,
+        'include_sealed': s.include_sealed, 'include_accessories': s.include_accessories,
+        'starts_at': s.starts_at.isoformat(), 'ends_at': s.ends_at.isoformat(), 'active': s.active, 'state': state,
+        'sets': [{'id': c.pk, 'code': c.code, 'name': c.name} for c in s.card_sets.all()],
+        'products': [{'id': p.pk, 'name': p.name, 'set_code': (p.card_set.code if p.card_set_id else ''),
+                      'card_number': str(p.card_number or ''), 'variant': p.variant_override or 'N'}
+                     for p in s.products.select_related('card_set').all()[:300]],
+        'product_count': s.products.count(),
+    }
+
+
+class AdminSaleView(APIView):
+    permission_classes = [IsAdminUser]
+
+    def get(self, request):
+        qs = SaleEvent.objects.prefetch_related('card_sets').all()[:100]
+        return Response({'results': [_sale_row(s) for s in qs]})
+
+    def post(self, request):
+        from django.utils.dateparse import parse_datetime
+        from django.utils import timezone as _tz
+        from products.models import CardSet
+        d = request.data
+        name = (d.get('name') or '').strip()
+        if not name:
+            return Response({'error': 'Give the sale a name.'}, status=400)
+        try:
+            pct = Decimal(str(d.get('percent')))
+        except Exception:
+            return Response({'error': 'Percent must be a number.'}, status=400)
+        if pct <= 0 or pct >= 100:
+            return Response({'error': 'Percent must be between 1 and 99.'}, status=400)
+        scope = d.get('scope') if d.get('scope') in ('site', 'sets', 'cards') else 'site'
+
+        def _dt(v):
+            dt = parse_datetime(str(v or ''))
+            if dt is None:
+                return None
+            return _tz.make_aware(dt) if _tz.is_naive(dt) else dt
+        starts, ends = _dt(d.get('starts_at')), _dt(d.get('ends_at'))
+        if not starts or not ends or ends <= starts:
+            return Response({'error': 'Pick a start and an end date/time (end after start).'}, status=400)
+        set_ids = [int(x) for x in (d.get('set_ids') or [])]
+        prod_ids = [int(x) for x in (d.get('product_ids') or [])]
+        if scope == 'sets' and not set_ids:
+            return Response({'error': 'Pick at least one set.'}, status=400)
+        if scope == 'cards' and not prod_ids:
+            return Response({'error': 'Add at least one card or product.'}, status=400)
+        with transaction.atomic():
+            s = SaleEvent.objects.create(
+                name=name[:120], percent=pct, scope=scope, starts_at=starts, ends_at=ends,
+                include_sealed=bool(d.get('include_sealed', True)), include_accessories=bool(d.get('include_accessories', True)),
+                banner=(d.get('banner') or '')[:200], created_by=request.user)
+            if scope == 'sets':
+                s.card_sets.set(CardSet.objects.filter(pk__in=set_ids))
+            if scope == 'cards':
+                s.products.set(PokemonProduct.objects.filter(pk__in=prod_ids))
+        return Response(_sale_row(s), status=201)
+
+
+class AdminSaleActionView(APIView):
+    permission_classes = [IsAdminUser]
+
+    def post(self, request, pk):
+        s = get_object_or_404(SaleEvent, pk=pk)
+        action = request.data.get('action')
+        if action == 'toggle':
+            s.active = not s.active
+            s.save(update_fields=['active'])
+        elif action == 'end_now':
+            from django.utils import timezone as _tz
+            s.ends_at = _tz.now()
+            s.save(update_fields=['ends_at'])
+        elif action == 'delete':
+            s.delete()
+            return Response({'deleted': True})
+        else:
+            return Response({'error': 'Unknown action'}, status=400)
+        return Response(_sale_row(s))

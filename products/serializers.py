@@ -65,11 +65,29 @@ class PokemonProductSerializer(serializers.ModelSerializer):
     # True while the R600+ cost floor is what's holding this card's price up.
     # Deliberately a bare flag -- never expose our cost or the floor figure.
     price_lock = serializers.BooleanField(source="price_lock_active", read_only=True)
+    # Sale events (2026-12-07): live sale price, null when not on sale. `price` is always the regular price.
+    sale_price = serializers.SerializerMethodField()
+    sale_percent = serializers.SerializerMethodField()
+    sale_name = serializers.SerializerMethodField()
+
+    def _sale(self, obj):
+        from orders.sales import sale_info, effective_price
+        pct, name = sale_info(obj)
+        return (str(effective_price(obj)), str(pct.normalize()), name) if pct else (None, None, '')
+
+    def get_sale_price(self, obj):
+        return self._sale(obj)[0]
+
+    def get_sale_percent(self, obj):
+        return self._sale(obj)[1]
+
+    def get_sale_name(self, obj):
+        return self._sale(obj)[2]
 
     class Meta:
         model = PokemonProduct
         fields = [
-            "price_lock",
+            "price_lock", "sale_price", "sale_percent", "sale_name",
             "pb_id", "sku", "tcgplayer_id", "gengar_id",
             "id", "name", "name_japanese", "description", "flavour_text",
             "category", "category_id", "card_set", "card_set_id",

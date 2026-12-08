@@ -55,6 +55,9 @@ def quote(user, code, subtotal, community_amount, lock=False):
         return {'valid': False, 'error': 'Enter a code.', 'coupon': None, 'amount': Decimal('0.00')}
     qs = Coupon.objects.select_for_update() if lock else Coupon.objects
     coupon = qs.filter(code=code).first()
+    if coupon is not None and subtotal <= 0:
+        return {'valid': False, 'error': "Coupons don't apply to items that are already on sale.", 'coupon': coupon,
+                'amount': Decimal('0.00')}
     if coupon is None:
         return {'valid': False, 'error': 'That code is not valid.', 'coupon': None, 'amount': Decimal('0.00')}
     err = _check(coupon, user, subtotal)
