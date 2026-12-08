@@ -62,7 +62,7 @@ def points_for_order(order, s=None):
     return int((base / s.rand_per_buck).to_integral_value(rounding=ROUND_FLOOR))
 
 
-def award_for_order(order):
+def award_for_order(order, note=''):
     s = get_settings()
     if not s.enabled:
         return None
@@ -73,7 +73,7 @@ def award_for_order(order):
         return None
     return LoyaltyTransaction.objects.create(
         user_id=order.user_id, kind='earn', points=pts, remaining=pts, expires_at=_expiry(s),
-        order=order, note=f'Order #{order.pk}')
+        order=order, note=note or f'Order #{order.pk}')
 
 
 def reverse_for_order(order):
