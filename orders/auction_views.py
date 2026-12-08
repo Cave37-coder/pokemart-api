@@ -320,7 +320,7 @@ class AdminAuctionActionView(APIView):
                 offer = a.offers.filter(status="offered").first()
                 if not offer:
                     raise svc.AuctionError("No open offer.")
-                svc.extend_payment(offer, int(request.data.get("hours") or 12))
+                svc.extend_payment(offer, int(request.data.get("hours") or 24))
             elif act == "mark_paid":
                 offer = a.offers.filter(status="offered").first()
                 if not offer:

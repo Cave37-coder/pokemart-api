@@ -4,7 +4,7 @@ Bidding is proxy ("max") bidding, like eBay: a customer enters the most they wil
 steps only as far as needed. Maxes are secret. Reserve is hidden (only "met / not met" is shown). A bid inside the last
 `anti_snipe_minutes` extends the end to now + that many minutes. Buy-it-now ends the auction at once.
 
-When it ends, the winner has `payment_hours` (12) to pay (PayFast or EFT with proof of payment to WhatsApp
+When it ends, the winner has until 18:00 the next day to pay (PayFast or EFT with proof of payment to WhatsApp
 074 488 6919). A reminder goes out in the last hour. If they miss it, the next-highest bidder is offered the item at
 their own highest bid, and so on until someone pays or nobody is left."""
 import logging
@@ -28,6 +28,13 @@ SA = ZoneInfo("Africa/Johannesburg")
 WHATSAPP_NUMBER = "074 488 6919"
 WHATSAPP_LINK = "https://wa.me/27744886919"
 Q2 = Decimal("0.01")
+PAY_DEADLINE_HOUR = 18  # Michael 2026-12-08: winners pay by 18:00 (SAST) the next day; all auctions end 20:30 SAST
+
+
+def payment_due(from_dt=None):
+    """18:00 SAST on the calendar day after `from_dt` (the auction close, or the moment a 2nd-chance offer is made)."""
+    d = (from_dt or timezone.now()).astimezone(SA) + timedelta(days=1)
+    return d.replace(hour=PAY_DEADLINE_HOUR, minute=0, second=0, microsecond=0)
 
 
 class AuctionError(Exception):
@@ -105,8 +112,8 @@ def _mail_outbid(a, user):
            f"<p>Want it? Raise your max bid before it ends.</p>", "Bid again", f"{site_url()}/auctions/{a.pk}")
 
 
-def _terms_block(due_at, hours):
-    return (f"<p><strong>Please pay within {hours} hours</strong>, by <strong>{_fmt_due(due_at)}</strong>:</p>"
+def _terms_block(due_at, hours=None):
+    return (f"<p><strong>Please pay by {_fmt_due(due_at)}</strong>:</p>"
             f"<ul><li><strong>PayFast</strong> (card / instant EFT): choose it on the auction page and pay online</li>"
             f"<li><strong>EFT</strong>: choose it on the auction page for our banking details, then send your "
             f"<strong>proof of payment to WhatsApp {WHATSAPP_NUMBER}</strong></li></ul>"
@@ -123,7 +130,7 @@ def _mail_offer(a, offer):
         head, intro = "You won! 🎉", (f"<p>Congratulations, you won <strong>{escape(a.title)}</strong> for "
                                        f"<strong>R{offer.amount:,.2f}</strong>.</p>")
     _email(u.email, f"{'Your auction offer' if offer.is_second_chance else 'You won'}: {a.title}", _name(u), head,
-           intro + _terms_block(offer.due_at, a.payment_hours), "Pay now", f"{site_url()}/auctions/{a.pk}")
+           intro + _terms_block(offer.due_at), "Pay now", f"{site_url()}/auctions/{a.pk}")
 
 
 def _mail_reminder(a, offer):
@@ -136,7 +143,7 @@ def _mail_reminder(a, offer):
 
 def _mail_defaulted(a, offer):
     _email(offer.user.email, f"Payment time ran out: {a.title}", _name(offer.user), "Payment time ran out",
-           f"<p>We didn't receive payment for <strong>{escape(a.title)}</strong> within {a.payment_hours} hours, so it has "
+           f"<p>We didn't receive payment for <strong>{escape(a.title)}</strong> by the deadline, so it has "
            f"gone to the next bidder.</p><p>If you did pay, please WhatsApp us your proof of payment on "
            f"{WHATSAPP_NUMBER} right away.</p>")
 
@@ -285,7 +292,7 @@ def buy_now(user, auction_id):
 def _award(a, user, amount, second=False):
     now = timezone.now()
     offer = AuctionOffer.objects.create(auction=a, user=user, amount=money(amount), is_second_chance=second,
-                                        due_at=now + timedelta(hours=a.payment_hours))
+                                        due_at=payment_due(now))
     a.status = "awaiting_payment"
     a.winner = user
     a.winning_price = offer.amount
@@ -436,7 +443,7 @@ def create_order_for_offer(offer, method):
     return o
 
 
-def extend_payment(offer, hours=12):
+def extend_payment(offer, hours=24):
     offer.due_at = max(offer.due_at, timezone.now()) + timedelta(hours=hours)
     offer.reminder_sent = False
     offer.save(update_fields=["due_at", "reminder_sent"])
