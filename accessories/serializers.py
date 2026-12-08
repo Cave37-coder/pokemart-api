@@ -16,7 +16,7 @@ class AccessorySerializer(serializers.ModelSerializer):
             return None, None
         from orders.sales import sale_info, effective_price
         pct, _ = sale_info(p)
-        return (str(effective_price(p)), str(pct.normalize())) if pct else (None, None)
+        return (str(effective_price(p)), format(pct.normalize(), 'f')) if pct else (None, None)
 
     def get_sale_price(self, obj):
         return self._sale(obj)[0]

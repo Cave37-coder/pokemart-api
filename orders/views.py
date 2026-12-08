@@ -3060,7 +3060,7 @@ def _sale_row(s):
     now = _tz.now()
     state = 'off' if not s.active else ('live' if s.starts_at <= now <= s.ends_at else ('scheduled' if now < s.starts_at else 'ended'))
     return {
-        'id': s.id, 'name': s.name, 'percent': str(s.percent.normalize()), 'scope': s.scope, 'banner': s.banner,
+        'id': s.id, 'name': s.name, 'percent': format(s.percent.normalize(), 'f'), 'scope': s.scope, 'banner': s.banner,
         'include_sealed': s.include_sealed, 'include_accessories': s.include_accessories,
         'starts_at': s.starts_at.isoformat(), 'ends_at': s.ends_at.isoformat(), 'active': s.active, 'state': state,
         'sets': [{'id': c.pk, 'code': c.code, 'name': c.name} for c in s.card_sets.all()],

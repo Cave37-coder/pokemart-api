@@ -73,7 +73,7 @@ class PokemonProductSerializer(serializers.ModelSerializer):
     def _sale(self, obj):
         from orders.sales import sale_info, effective_price
         pct, name = sale_info(obj)
-        return (str(effective_price(obj)), str(pct.normalize()), name) if pct else (None, None, '')
+        return (str(effective_price(obj)), format(pct.normalize(), 'f'), name) if pct else (None, None, '')
 
     def get_sale_price(self, obj):
         return self._sale(obj)[0]
