@@ -123,7 +123,8 @@ def build_coupon_email(coupon, name, note='', site_url='https://pokebulk.co.za')
     if coupon.min_spend and coupon.min_spend > 0:
         terms.append(f"Minimum card spend of R{coupon.min_spend:,.2f}.")
     if coupon.expires_at:
-        terms.append(f"Valid until {coupon.expires_at.astimezone(SA):%d %B %Y}.")
+        _e = coupon.expires_at.astimezone(SA)
+        terms.append(f"Valid until {_e.day} {_e:%B %Y}.")
     if coupon.max_uses == 1 or coupon.per_customer == 1:
         terms.append("One use only.")
     terms.append("Can't be combined with the community discount: whichever saves you more is applied automatically.")
