@@ -43,11 +43,7 @@ def pending_status_label(status, payment_method, delivery_method="", shipping_me
     """Returns the method-specific label for status 'pending', else None."""
     if status != "pending":
         return None
-    if payment_method == "eft":
-        return "EFT Received / Order Confirmed"
-    if payment_method == "coc" or delivery_method == "collection" or shipping_method == "collection":
-        return "Order Confirmed (collection day booked)"
-    return "Order Confirmed"
+    return "Order Received"  # 2026-12-09: one wording for every payment method
 
 
 class Cart(models.Model):
@@ -117,15 +113,19 @@ class Order(models.Model):
         # the shared "payment done / order confirmed" state for every payment
         # method, so its customer-facing wording varies -- see
         # get_status_display() below.
+        # 2026-12-09 (Michael): cleaned up to the 9 real steps. Automatic moves:
+        #   pending -> packed   when the Live Pull Sheet confirms the first card
+        #   packed  -> booked   when the pull sheet is complete (courier orders)
+        #   packed  -> ready    when the pull sheet is complete (collection orders -> Collection Orders tab)
+        # 'collected' (Deposited) was merged into 'invoiced' (data migration 0048): one final status.
+        ("pending",         "Order Received"),
         ("awaiting_payment", "Awaiting PayFast Payment"),
-        ("pending",         "Order Confirmed"),
-        ("pending_eft",     "Awaiting EFT Payment"),
-        ("printed",         "Order Printed"),
+        ("pending_eft",     "Awaiting EFT Payment (PoP)"),
+        ("printed",         "Order Processed to Pack"),
         ("packed",          "Order Being Packed"),
-        ("booked",          "Courier Being Booked"),
+        ("booked",          "Courier to be Booked"),
         ("ready",           "Ready for Collection"),
-        ("collected",       "Deposited at Pudo Locker"),
-        ("invoiced",        "Complete"),
+        ("invoiced",        "Completed - Deposited / Collected"),
         ("cancelled",       "Cancelled"),
     ]
 

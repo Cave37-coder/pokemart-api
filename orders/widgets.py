@@ -28,18 +28,17 @@ from django.utils.safestring import mark_safe
 class StatusStepperWidget(forms.Select):
 
     STEPS = [
-        ('pending',   'Order Confirmed'),
-        ('printed',   'Order Printed'),
+        ('pending',   'Order Received'),
+        ('printed',   'Order Processed to Pack'),
         ('packed',    'Order Being Packed'),
-        ('booked',    'Courier Being Booked'),
+        ('booked',    'Courier to be Booked'),
         ('ready',     'Ready for Collection'),
-        ('collected', 'Deposited at Pudo Locker'),
-        ('invoiced',  'Complete'),
+        ('invoiced',  'Completed - Deposited / Collected'),
     ]
     OTHER = [
         ('', '— choose —'),
         ('awaiting_payment', 'Awaiting PayFast Payment'),
-        ('pending_eft', 'Awaiting EFT Payment'),
+        ('pending_eft', 'Awaiting EFT Payment (PoP)'),
         ('cancelled', 'Cancelled'),
     ]
 

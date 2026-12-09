@@ -547,7 +547,7 @@ class OrderStatusUpdateView(APIView):
         if waybill:
             order.waybill_number = waybill
 
-        # Pudo auto-booking (2026-10-28): moving a locker/kiosk order to 'Courier Being Booked' books the
+        # Pudo auto-booking (2026-10-28): moving a locker/kiosk order to 'Courier to be Booked' books the
         # parcel with Pudo and writes the waybill onto the order BEFORE it is saved, so the status email the
         # customer gets already carries it. A failure leaves the status untouched and tells staff why; typing
         # a waybill by hand in the same request bypasses the booking (manual fallback).
@@ -2818,6 +2818,34 @@ def _pull_sheet_data(order):
     }
 
 
+def _pull_auto_status(order, user):
+    """Live Pull Sheet drives the order status (Michael 2026-12-09):
+    first card confirmed -> 'packed' (Order Being Packed); every line pulled/refunded -> 'ready' (collection orders,
+    they then show on the Collection Orders tab) or 'booked' (courier orders: Courier to be Booked).
+    One save only, so the customer gets a single status email. Never touches unpaid, cancelled or later-stage orders."""
+    if order.status not in ('pending', 'printed', 'packed'):
+        return
+    items = list(order.items.all())
+    active = [i for i in items if i.pull_status != 'refunded']
+    if not active:
+        return
+    any_pulled = any(i.pull_status == 'pulled' or i.pulled_qty > 0 for i in active)
+    all_done = all(i.pull_status == 'pulled' for i in active)
+    if all_done:
+        collection = order.delivery_method == 'collection' or order.shipping_method == 'collection' or order.payment_method == 'coc'
+        target, note = ('ready', 'Live pull sheet complete: ready for collection.') if collection else \
+                       ('booked', 'Live pull sheet complete: courier to be booked.')
+    elif any_pulled and order.status != 'packed':
+        target, note = 'packed', 'First card confirmed on the live pull sheet.'
+    else:
+        return
+    if target != order.status:
+        order._tracking_note = note
+        order._tracking_created_by = user
+        order.status = target
+        order.save()
+
+
 class AdminPullSheetListView(APIView):
     """Orders waiting to be pulled/packed, with progress."""
     permission_classes = [IsAdminUser]
@@ -2918,6 +2946,7 @@ class AdminPullSheetView(APIView):
                         item.save(update_fields=['pull_status', 'refunded_amount', 'pull_note'])
                     else:
                         return Response({'error': 'Unknown action'}, status=400)
+                _pull_auto_status(order, request.user)
         except Exception as e:  # StoreCreditError etc.
             return Response({'error': str(e)}, status=400)
         order = Order.objects.select_related('user').get(pk=order_id)
